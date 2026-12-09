@@ -1,0 +1,90 @@
+"""Waxtrail's domain registry and the builder every composition root goes through.
+
+The descriptor, the builder and the entrypoint pair come from `webbpulse.composition`.
+What stays here is the registry and the middleware Waxtrail adds to every app.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Final
+
+from webbpulse import composition
+from webbpulse.http import TrailingSlashMiddleware
+
+from waxtrail.settings import Settings, get_settings
+from waxtrail.version import VERSION
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from fastapi import APIRouter, FastAPI
+
+SERVICE_NAME_TEMPLATE: Final = "waxtrail-{domain}"
+"""Service name pattern, matching the `SERVICE_NAME` Terraform sets on the function."""
+
+
+def _status_routers() -> Sequence[APIRouter]:
+    """Import and return the status domain's routers.
+
+    Returns:
+        The status domain's routers.
+    """
+    from waxtrail.domains.status.router import router  # noqa: PLC0415
+
+    return [router]
+
+
+DOMAINS: Final = composition.DomainRegistry(
+    [
+        composition.Domain(
+            name="status",
+            title="Waxtrail status",
+            load_routers=_status_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main",),
+        ),
+    ]
+)
+
+
+def _add_routing_middleware(app: FastAPI, domains: Sequence[composition.Domain]) -> None:
+    """Add trailing slash handling, the outermost middleware, once every router is in.
+
+    Args:
+        app: The application being built.
+        domains: The domains it serves, unused.
+    """
+    _ = domains
+    app.add_middleware(TrailingSlashMiddleware, router=app.router)
+
+
+def build_app(
+    domains: Sequence[composition.Domain] | None = None,
+    *,
+    settings: Settings | None = None,
+    title: str = "Waxtrail API",
+) -> FastAPI:
+    """Build one application serving the given domains, every domain by default.
+
+    Args:
+        domains: The domains to serve, or None for every registered domain.
+        settings: The settings to build with, or None for the process-wide settings.
+        title: The OpenAPI title.
+
+    Returns:
+        The built FastAPI application.
+    """
+    resolved = settings if settings is not None else get_settings()
+    return composition.build_domain_app(
+        list(domains) if domains is not None else list(DOMAINS.values()),
+        registry=DOMAINS,
+        settings=resolved,
+        title=title,
+        service_name="waxtrail-api",
+        after_routers=[_add_routing_middleware],
+        instrument=True,
+        version=VERSION,
+        redirect_slashes=False,
+        error_envelope="detailed",
+        include_health=False,
+    )
