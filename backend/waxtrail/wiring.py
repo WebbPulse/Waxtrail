@@ -34,6 +34,17 @@ def _status_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _events_routers() -> Sequence[APIRouter]:
+    """Import and return the events domain's routers.
+
+    Returns:
+        The events domain's routers.
+    """
+    from waxtrail.domains.events.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -42,6 +53,13 @@ DOMAINS: Final = composition.DomainRegistry(
             load_routers=_status_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
             repositories=("main",),
+        ),
+        composition.Domain(
+            name="events",
+            title="Waxtrail events",
+            load_routers=_events_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main", "api-keys", "rate-limits"),
         ),
     ]
 )

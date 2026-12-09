@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import Field
 from webbpulse.config import BaseServiceSettings
 
 
@@ -16,10 +17,14 @@ class Settings(BaseServiceSettings):
     Attributes:
         dynamodb_table_prefix: The prefix every physical table name starts with.
         dynamodb_endpoint_url: A DynamoDB Local endpoint, or None to reach AWS.
+        ingest_rate_limit: How many ingest requests one tenant may make per window.
+        ingest_rate_window_seconds: The length of the ingest rate limit window.
     """
 
     dynamodb_table_prefix: str = "waxtrail-local"
     dynamodb_endpoint_url: str | None = None
+    ingest_rate_limit: int = Field(default=600, ge=1)
+    ingest_rate_window_seconds: int = Field(default=60, ge=1)
 
 
 @lru_cache(maxsize=1)

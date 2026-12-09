@@ -53,14 +53,22 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Runtime**: one FastAPI app served by the zip function `waxtrail-<env>-api`
   through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
   Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
-  register in `waxtrail/wiring.py` (`webbpulse.composition`); `status` is the
-  only one so far
+  register in `waxtrail/wiring.py` (`webbpulse.composition`): `status` and
+  `events`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
-  failure). API Gateway uses explicit route keys and no `$default`
-- **Database**: one single-table DynamoDB table, `waxtrail-<env>-main`
-  (string `PK`/`SK`, on-demand, TTL `expires_at`). Definition in `waxtrail/db.py`
+  failure), `POST /v1/events` (batch ingest: Bearer API key with
+  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB). API
+  Gateway uses explicit route keys and no `$default`
+- **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
+  `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
+  `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event
+  `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
+  idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL.
+  `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
+  and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
-  `LOG_LEVEL`
+  `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
+  (default 60)
 
 ## Deployment
 
