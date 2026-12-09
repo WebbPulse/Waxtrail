@@ -66,9 +66,29 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL.
   `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
   and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
+- **Append-only chain**: events are never updated or deleted; no role holds
+  `UpdateItem` or `DeleteItem` on the main table (`infra/tests`). Each stream is
+  one SHA-256 hash chain over the RFC 8785 form of the plaintext event
+  (`domains/events/chain.py`); the head is replaced by a conditional put on its
+  `seq` and `hash`, so concurrent writers serialise into one linear chain. A
+  moved head carries `dirty_shard`/`dirty_since` (sparse KEYS_ONLY GSI `dirty`)
+  until checkpointed
+- **Encryption**: PLAT-241 pooled model. `waxtrail/keyring.py` is a local seam
+  until `webbpulse` ships PLAT-243: one KMS key per environment and one wrapped
+  KEK per tenant in `waxtrail-<env>-tenant-keys` (`<tenant>#KEK`/`0001`, 7-day
+  PITR, no backups), both from the platform `tenant-foundation` module. The
+  KEK is created lazily on first seal. Context, payload, before, after, reason
+  and actor IP are sealed together in `sealed`; shredding a tenant deletes its
+  KEK rows
+- **Checkpoints**: `waxtrail-<env>-checkpoint` (`waxtrail.checkpoint_job`, same
+  zip) runs every 15 minutes from EventBridge Scheduler and writes each dirty
+  head, sealed, to `checkpoints/<tenant>/<org>/<seq>.json` in
+  `waxtrail-<env>-checkpoints-<account>`, an Object Lock bucket with
+  compliance-mode default retention (`checkpoint_retention_days`)
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
-  (default 60)
+  (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory
+  stand-in locally), `CHECKPOINT_BUCKET` (checkpoint function only)
 
 ## Deployment
 
@@ -85,7 +105,10 @@ Follows the global delivery pipeline. Repo-specific facts:
   `lambda/waxtrail-api/bootstrap.zip` in the account's
   `webbpulse-lambda-artifacts-<account>-us-west-2` bucket, and CI publishes.
 - `deploy-backend.yml` builds the zip when the Environment sets
-  `LAMBDA_ARTIFACT_BUCKET`, publishes, moves `live` and smokes `GET /health`.
+  `LAMBDA_ARTIFACT_BUCKET`, publishes, moves `live` and smokes `GET /health`,
+  then points the checkpoint function at the same zip.
+- `terraform test` in `infra/` runs locally against mocks; CI only checks
+  formatting, because the module registry needs a token.
 - Until `CI_AWS_ROLE_ARN` is set, `ci.yml` skips the backend job and
   `all-checks-passed` counts the skip as success.
 - `e2e.yml` runs on completion of `Deploy Backend` through `workflow_run`.

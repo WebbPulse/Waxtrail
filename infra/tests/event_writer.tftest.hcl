@@ -1,0 +1,117 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+variables {
+  environment               = "staging"
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "event_table_is_append_only_for_every_writer" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.api_runtime_policy).Statement :
+      length(setintersection(toset(statement.Action), toset(local.forbidden_event_actions))) == 0
+      if statement.Sid == "MainTable"
+    ])
+    error_message = "The API role may not update or delete event items: only GetItem and PutItem write the main table."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      length(setintersection(toset(statement.Action), toset(local.forbidden_event_actions))) == 0
+    ])
+    error_message = "The checkpoint role may not update or delete event items."
+  }
+
+  assert {
+    condition     = toset(local.event_writer_actions) == toset(["dynamodb:GetItem", "dynamodb:PutItem"])
+    error_message = "The event writer actions changed; an append-only table needs only GetItem and PutItem."
+  }
+}
+
+run "checkpoint_bucket_is_compliance_locked_from_creation" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.checkpoints.object_lock_enabled == true
+    error_message = "Object Lock must be enabled when the checkpoint bucket is created."
+  }
+
+  assert {
+    condition     = one(one(aws_s3_bucket_object_lock_configuration.checkpoints.rule).default_retention).mode == "COMPLIANCE"
+    error_message = "Checkpoints must be held in compliance mode, which not even the root user can lift."
+  }
+
+  assert {
+    condition     = one(one(aws_s3_bucket_object_lock_configuration.checkpoints.rule).default_retention).days == 1
+    error_message = "The default retention must come from checkpoint_retention_days."
+  }
+
+  assert {
+    condition     = aws_scheduler_schedule.checkpoint.schedule_expression == "rate(15 minutes)"
+    error_message = "The checkpoint job runs every 15 minutes by default."
+  }
+}
+
+run "retention_days_must_be_whole_and_positive" {
+  command = plan
+
+  variables {
+    checkpoint_retention_days = 0
+  }
+
+  expect_failures = [var.checkpoint_retention_days]
+}

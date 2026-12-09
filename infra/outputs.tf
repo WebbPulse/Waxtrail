@@ -37,3 +37,18 @@ output "github_actions_ci_role_arn" {
   description = "Read-only CodeArtifact role pull request CI assumes, the value of CI_AWS_ROLE_ARN"
   value       = module.github_actions_ci_role.role_arn
 }
+
+output "checkpoint_bucket_name" {
+  description = "Object Lock bucket the checkpoint job anchors stream heads in"
+  value       = aws_s3_bucket.checkpoints.id
+}
+
+output "checkpoint_function_name" {
+  description = "Name of the checkpoint Lambda function, used by the deploy workflow to publish code"
+  value       = module.checkpoint_lambda.function_name
+}
+
+output "tenant_key_arn" {
+  description = "The environment's pooled KMS key that wraps every tenant KEK"
+  value       = module.tenant_foundation.pooled_key_arn
+}

@@ -1,4 +1,18 @@
 locals {
+  event_writer_actions = [
+    "dynamodb:GetItem",
+    "dynamodb:PutItem",
+  ]
+
+  forbidden_event_actions = [
+    "dynamodb:*",
+    "dynamodb:BatchWriteItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:PartiQLDelete",
+    "dynamodb:PartiQLUpdate",
+    "dynamodb:UpdateItem",
+  ]
+
   lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
 
   api_runtime_policy = jsonencode({
@@ -7,17 +21,12 @@ locals {
       {
         Sid    = "MainTable"
         Effect = "Allow"
-        Action = [
+        Action = concat(local.event_writer_actions, [
           "dynamodb:BatchGetItem",
-          "dynamodb:BatchWriteItem",
           "dynamodb:ConditionCheckItem",
-          "dynamodb:DeleteItem",
           "dynamodb:DescribeTable",
-          "dynamodb:GetItem",
-          "dynamodb:PutItem",
           "dynamodb:Query",
-          "dynamodb:UpdateItem",
-        ]
+        ])
         Resource = [
           module.dynamodb.table_arns["main"],
           "${module.dynamodb.table_arns["main"]}/index/*",
@@ -66,6 +75,7 @@ module "api_lambda" {
     ENVIRONMENT           = var.environment
     SERVICE_NAME          = "waxtrail-api"
     DYNAMODB_TABLE_PREFIX = local.prefix
+    TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
   }
 
   api_role = {

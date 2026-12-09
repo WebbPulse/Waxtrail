@@ -64,7 +64,10 @@ _LENGTH_ERRORS: Final = frozenset({"string_too_long", "too_long"})
 _REDACTION: Final = Redaction()
 
 INVALID_NUMBER: Final = "invalid_number"
-"""The error code for a JSON number DynamoDB cannot store."""
+"""The error code for a JSON number that cannot be stored or hashed exactly."""
+
+MAX_SAFE_INTEGER: Final = 2**53 - 1
+"""The largest integer RFC 8785 canonical JSON, and so the hash chain, represents exactly."""
 
 MAX_NUMBER_DIGITS: Final = 38
 """DynamoDB's number precision, in significant digits."""
@@ -274,16 +277,18 @@ def _size_errors(raw: dict[str, object]) -> list[EventError]:
 
 
 def _storable(number: float) -> bool:
-    """Tell whether DynamoDB can store a JSON number exactly as decoded.
+    """Tell whether a JSON number can be stored and hashed exactly as decoded.
 
     Args:
         number: A decoded int or float.
 
     Returns:
-        False for infinities, NaN, more than 38 significant digits, or a magnitude outside
-        1e-130 to 1e126.
+        False for infinities, NaN, an integer outside the IEEE 754 safe range, more than 38
+        significant digits, or a magnitude outside 1e-130 to 1e126.
     """
     if isinstance(number, float) and not math.isfinite(number):
+        return False
+    if isinstance(number, int) and abs(number) > MAX_SAFE_INTEGER:
         return False
     decimal = Decimal(str(number)) if isinstance(number, float) else Decimal(number)
     significant = len("".join(map(str, decimal.as_tuple().digits)).rstrip("0"))
@@ -311,7 +316,10 @@ def _number_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[Event
             EventError(
                 loc=loc,
                 code=INVALID_NUMBER,
-                msg="A number must be finite, with at most 38 significant digits, between 1e-130 and 1e126.",
+                msg=(
+                    "A number must be finite, with at most 38 significant digits, between 1e-130 and 1e126; "
+                    "an integer must be within plus or minus 2**53 - 1."
+                ),
             )
         ]
     return []

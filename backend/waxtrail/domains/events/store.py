@@ -3,9 +3,23 @@
 A stream is one `(tenant, organization)` pair. Its events are appended in request order
 under a per-stream sequence held on the stream head item, in chunks of `CHUNK_SIZE`, each
 chunk one `TransactWriteItems`: a conditional put per event, a conditional put per
-idempotency marker, and a conditional update of the head. A marker that already exists turns
+idempotency marker, and a conditional put of the head. A marker that already exists turns
 its event into a duplicate of the stored one; a head that moved under us is a concurrent
 writer, retried with jittered backoff and then reported as `stream_busy`.
+
+Each event is linked into its stream's hash chain (`chain`): it stores the head's hash as
+`prev_hash` and its own `hash`, and the head moves to the last event's sequence and hash in
+the same transaction, so the chain stays linear however many writers race. The head is
+replaced with a conditional put rather than updated, which keeps UpdateItem and DeleteItem
+out of the writer role entirely.
+
+The sensitive fields (`actor.ip`, `context`, `payload`, `before`, `after`, `reason`) are
+sealed together into one `sealed` attribute under the tenant's KEK, bound to the event's
+stream and sequence. The hash covers their plaintext, so a shredded tenant's chain can no
+longer be verified, which is the point of a shred.
+
+A head that moves is marked dirty in the sparse `dirty` index until the checkpoint job
+anchors it.
 
 | Item | PK | SK |
 |---|---|---|
@@ -16,26 +30,33 @@ writer, retried with jittered backoff and then reported as `stream_busy`.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import secrets
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final, Literal
 
+import rfc8785
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import TransactionCanceled, new_ulid
 
-from waxtrail.db import CORRELATION_PK, CORRELATION_SK, TTL_ATTRIBUTE
+from waxtrail.db import CORRELATION_PK, CORRELATION_SK, DIRTY_SHARD, DIRTY_SHARDS, DIRTY_SINCE, TTL_ATTRIBUTE
+from waxtrail.domains.events.chain import GENESIS_HASH, HASHED_FIELDS, link
 from waxtrail.domains.events.schema import SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    from pydantic import JsonValue
     from webbpulse.dynamodb import Item, Repository
 
     from waxtrail.domains.events.schema import ValidatedEvent
+    from waxtrail.keyring import TenantKeyring
 
 CHUNK_SIZE: Final = 45
 """Events per transaction: two actions each plus the head stays under DynamoDB's 100."""
@@ -70,6 +91,12 @@ CONTENDED_ERRORS: Final = frozenset(
 
 _LOG: Final = logging.getLogger(__name__)
 
+EVENT_PURPOSE: Final = "event"
+"""The sealing purpose of an event's sensitive fields."""
+
+SEALED_FIELDS: Final = ("context", "payload", "before", "after", "reason")
+"""The top-level event fields stored only inside `sealed`, alongside `actor.ip`."""
+
 WriteStatus = Literal["created", "duplicate", "stream_busy"]
 
 
@@ -81,14 +108,34 @@ class WriteResult:
         status: `created`, `duplicate` of an already stored event, or `stream_busy`.
         id: The stored event's id, None when busy.
         seq: The stored event's stream sequence, None when busy.
+        hash: The stored event's chain hash, None when busy.
     """
 
     status: WriteStatus
     id: str | None = None
     seq: int | None = None
+    hash: str | None = None
 
 
 BUSY: Final = WriteResult(status="stream_busy")
+
+
+@dataclass(frozen=True, slots=True)
+class StreamHead:
+    """Where a stream's chain ends.
+
+    Attributes:
+        seq: The last stored sequence, zero for a new stream.
+        hash: The last stored event's hash, `GENESIS_HASH` for a new stream.
+        dirty_since: When the head first moved after its last checkpoint, or None.
+    """
+
+    seq: int
+    hash: str
+    dirty_since: str | None = None
+
+
+NEW_STREAM: Final = StreamHead(seq=0, hash=GENESIS_HASH)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +241,60 @@ def _failure_summary(error: Exception) -> str:
     return type(error).__name__
 
 
+def dirty_shard(pk: str) -> str:
+    """Pick a stream's `dirty` index partition, stable for the stream.
+
+    Args:
+        pk: The stream partition key.
+
+    Returns:
+        A shard number from 0 to `DIRTY_SHARDS - 1`, as a string.
+    """
+    return str(hashlib.sha256(pk.encode()).digest()[0] % DIRTY_SHARDS)
+
+
+def head_item(tenant_id: str, organization_id: str, head: StreamHead, updated_at: str) -> Item:
+    """Build a stream head item, dirty when `head.dirty_since` is set.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        head: The head's sequence, hash and dirty mark.
+        updated_at: When the head last moved.
+
+    Returns:
+        The item.
+    """
+    pk = stream_pk(tenant_id, organization_id)
+    item: Item = {
+        "PK": pk,
+        "SK": HEAD_SK,
+        "seq": head.seq,
+        "hash": head.hash,
+        "tenant_id": tenant_id,
+        "organization_id": organization_id,
+        "updated_at": updated_at,
+    }
+    if head.dirty_since is not None:
+        item[DIRTY_SHARD] = dirty_shard(pk)
+        item[DIRTY_SINCE] = head.dirty_since
+    return item
+
+
+def head_condition(head: StreamHead) -> object:
+    """Build the condition that a stream head is still exactly `head`.
+
+    Args:
+        head: The head as last read.
+
+    Returns:
+        A condition for a put of the head item.
+    """
+    if head.seq == 0:
+        return Attr("PK").not_exists()
+    return Attr("seq").eq(head.seq) & Attr("hash").eq(head.hash)
+
+
 def _jitter(attempt: int) -> float:
     """Pick a full-jitter backoff for one retry.
 
@@ -210,14 +311,22 @@ def _jitter(attempt: int) -> float:
 class EventStore:
     """Appends validated events to their streams with exactly-once semantics."""
 
-    def __init__(self, repository: Repository, *, sleep: Callable[[float], None] = time.sleep) -> None:
-        """Bind the store to the event table.
+    def __init__(
+        self,
+        repository: Repository,
+        keyring: TenantKeyring,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Bind the store to the event table and the tenant keyring.
 
         Args:
             repository: The repository over the single event table.
+            keyring: Seals each event's sensitive fields under its tenant's KEK.
             sleep: How to pause between head retries, replaceable in tests.
         """
         self._repo = repository
+        self._keyring = keyring
         self._sleep = sleep
 
     def append_batch(
@@ -290,7 +399,9 @@ class EventStore:
         for index, original in repeats.items():
             stored = results[original]
             results[index] = (
-                stored if stored.status == "stream_busy" else WriteResult("duplicate", stored.id, stored.seq)
+                stored
+                if stored.status == "stream_busy"
+                else WriteResult("duplicate", stored.id, stored.seq, stored.hash)
             )
         return results
 
@@ -316,8 +427,8 @@ class EventStore:
         remaining = list(chunk)
         lost_races = 0
         while remaining:
-            head = self._head_seq(tenant_id, organization_id)
-            actions, roles = self._actions(tenant_id, organization_id, remaining, head, received_at)
+            head = read_head(self._repo, tenant_id, organization_id)
+            actions, roles, hashes = self._actions(tenant_id, organization_id, remaining, head, received_at)
             try:
                 self._repo.transact_write(actions)
             except TransactionCanceled as cancelled:
@@ -338,7 +449,7 @@ class EventStore:
             else:
                 results.update(
                     {
-                        item.index: WriteResult("created", item.id, head + offset)
+                        item.index: WriteResult("created", item.id, head.seq + offset, hashes[offset - 1])
                         for offset, item in enumerate(remaining, 1)
                     }
                 )
@@ -349,19 +460,6 @@ class EventStore:
                 return results
             self._sleep(_jitter(lost_races))
         return results
-
-    def _head_seq(self, tenant_id: str, organization_id: str) -> int:
-        """Read a stream's last sequence, consistently.
-
-        Args:
-            tenant_id: The tenant.
-            organization_id: The organization.
-
-        Returns:
-            The last stored sequence, zero for a new stream.
-        """
-        item = self._repo.get({"PK": stream_pk(tenant_id, organization_id), "SK": HEAD_SK}, consistent=True)
-        return 0 if item is None else int(item["seq"])
 
     def _duplicates(
         self,
@@ -392,7 +490,13 @@ class EventStore:
                 {"PK": marker_pk(tenant_id, organization_id, key), "SK": MARKER_SK}, consistent=True
             )
             if marker is not None:
-                found[role.index] = WriteResult("duplicate", str(marker["id"]), int(marker["seq"]))
+                stored_hash = marker.get("hash")
+                found[role.index] = WriteResult(
+                    "duplicate",
+                    str(marker["id"]),
+                    int(marker["seq"]),
+                    None if stored_hash is None else str(stored_hash),
+                )
         return found
 
     def _actions(
@@ -400,33 +504,40 @@ class EventStore:
         tenant_id: str,
         organization_id: str,
         chunk: Sequence[_Pending],
-        head: int,
+        head: StreamHead,
         received_at: datetime,
-    ) -> tuple[list[dict[str, object]], list[_Pending | None]]:
-        """Build one chunk's transaction against the head sequence just read.
+    ) -> tuple[list[dict[str, object]], list[_Pending | None], list[str]]:
+        """Build one chunk's transaction, chained onto the head just read.
 
         Args:
             tenant_id: The tenant.
             organization_id: The organization.
             chunk: The events to write, in order.
-            head: The stream's last sequence.
+            head: The stream head as read.
             received_at: When the batch arrived.
 
         Returns:
-            The actions, and for each one the event whose marker it writes or None.
+            The actions; for each one the event whose marker it writes or None; and each
+            event's hash, in chunk order.
         """
         pk = stream_pk(tenant_id, organization_id)
         actions: list[dict[str, object]] = []
         roles: list[_Pending | None] = []
+        hashes: list[str] = []
         not_stored = Attr("PK").not_exists()
         expiry = int((received_at + IDEMPOTENCY_WINDOW).timestamp())
-        for seq, item in enumerate(chunk, head + 1):
-            actions.append(
-                self._repo.put_action(
-                    event_item(tenant_id, item.event, item.id, seq, received_at), condition=not_stored
-                )
+        prev_hash = head.hash
+        for seq, item in enumerate(chunk, head.seq + 1):
+            record = event_record(tenant_id, item.event, item.id, seq, received_at)
+            event_hash = link(prev_hash, record)
+            sealed = self._keyring.encrypt(
+                tenant_id, sealed_plaintext(record), purpose=EVENT_PURPOSE, bindings=event_bindings(pk, seq)
             )
+            stored = event_item(record, item.event, prev_hash=prev_hash, event_hash=event_hash, sealed=sealed)
+            actions.append(self._repo.put_action(stored, condition=not_stored))
             roles.append(None)
+            hashes.append(event_hash)
+            prev_hash = event_hash
             key = item.event.event.idempotency_key
             if key is not None:
                 marker = {
@@ -434,31 +545,61 @@ class EventStore:
                     "SK": MARKER_SK,
                     "id": item.id,
                     "seq": seq,
+                    "hash": event_hash,
                     TTL_ATTRIBUTE: expiry,
                 }
                 lapsed = Attr(TTL_ATTRIBUTE).lt(int(received_at.timestamp()))
                 actions.append(self._repo.put_action(marker, condition=not_stored | lapsed))
                 roles.append(item)
+        last = StreamHead(seq=head.seq + len(chunk), hash=prev_hash, dirty_since=head.dirty_since or iso(received_at))
         actions.append(
-            self._repo.update_action(
-                {"PK": pk, "SK": HEAD_SK},
-                update_expression="SET #seq = :seq, updated_at = :now",
-                expression_names={"#seq": "seq"},
-                expression_values={":seq": head + len(chunk), ":now": iso(received_at)}
-                | ({":expected": head} if head else {}),
-                condition="#seq = :expected" if head else "attribute_not_exists(PK)",
+            self._repo.put_action(
+                head_item(tenant_id, organization_id, last, iso(received_at)), condition=head_condition(head)
             )
         )
         roles.append(None)
-        return actions, roles
+        return actions, roles, hashes
 
 
-def event_item(tenant_id: str, validated: ValidatedEvent, event_id: str, seq: int, received_at: datetime) -> Item:
-    """Build the stored item for one event.
+def read_head(repository: Repository, tenant_id: str, organization_id: str) -> StreamHead:
+    """Read a stream's head, consistently.
 
-    Nested objects are kept as submitted (after redaction); the flat summary attributes
-    are what query indexes project, and the correlation keys exist only when the event
-    carries a correlation id, which keeps `by_correlation` sparse.
+    Args:
+        repository: The repository over the event table.
+        tenant_id: The tenant.
+        organization_id: The organization.
+
+    Returns:
+        The head, or `NEW_STREAM` when the stream has no events.
+    """
+    item = repository.get({"PK": stream_pk(tenant_id, organization_id), "SK": HEAD_SK}, consistent=True)
+    if item is None:
+        return NEW_STREAM
+    dirty_since = item.get(DIRTY_SINCE)
+    return StreamHead(
+        seq=int(item["seq"]),
+        hash=str(item["hash"]),
+        dirty_since=None if dirty_since is None else str(dirty_since),
+    )
+
+
+def event_bindings(pk: str, seq: int) -> dict[str, str]:
+    """Build the additional data an event's sealed fields are bound to.
+
+    Args:
+        pk: The stream partition key.
+        seq: The event's sequence.
+
+    Returns:
+        The stream and sequence, so a sealed value moved to another event will not open.
+    """
+    return {"stream": pk, "seq": str(seq)}
+
+
+def event_record(
+    tenant_id: str, validated: ValidatedEvent, event_id: str, seq: int, received_at: datetime
+) -> dict[str, JsonValue]:
+    """Build an event's plaintext record: every hashed field it carries, sensitive ones included.
 
     Args:
         tenant_id: The tenant.
@@ -468,44 +609,104 @@ def event_item(tenant_id: str, validated: ValidatedEvent, event_id: str, seq: in
         received_at: When the batch arrived.
 
     Returns:
-        The item, with no None values.
+        The record, with no None values.
     """
     event = validated.event
-    occurred_at = iso(event.occurred_at)
-    optional: dict[str, object | None] = {
+    optional: dict[str, JsonValue] = {
         "idempotency_key": event.idempotency_key,
         "target": None if event.target is None else event.target.model_dump(mode="json", exclude_none=True),
         "payload": event.payload,
         "before": event.before,
         "after": event.after,
         "reason": event.reason,
+    }
+    record: dict[str, JsonValue] = {
+        "schema_version": SCHEMA_VERSION,
+        "tenant_id": tenant_id,
+        "organization_id": event.organization_id,
+        "seq": seq,
+        "id": event_id,
+        "occurred_at": iso(event.occurred_at),
+        "received_at": iso(received_at),
+        "action": event.action,
+        "actor": event.actor.model_dump(mode="json", exclude_none=True),
+        "context": validated.context,
+        "outcome": event.outcome,
+        "dry_run": event.dry_run,
+    }
+    record.update({name: value for name, value in optional.items() if value is not None})
+    return record
+
+
+def sealed_plaintext(record: Mapping[str, JsonValue]) -> bytes:
+    """Serialise the sensitive fields of a record, the bytes that get sealed.
+
+    Args:
+        record: The event's plaintext record.
+
+    Returns:
+        Canonical JSON of the present sensitive fields, with `actor.ip` as `actor_ip`.
+    """
+    secret: dict[str, JsonValue] = {name: record[name] for name in SEALED_FIELDS if name in record}
+    actor = record.get("actor")
+    if isinstance(actor, dict) and "ip" in actor:
+        secret["actor_ip"] = actor["ip"]
+    return rfc8785.dumps(secret)
+
+
+def event_item(
+    record: Mapping[str, JsonValue],
+    validated: ValidatedEvent,
+    *,
+    prev_hash: str,
+    event_hash: str,
+    sealed: str,
+) -> Item:
+    """Build the stored item for one event: its record minus the sealed fields, plus its links.
+
+    The flat summary attributes are what query indexes project, and the correlation keys
+    exist only when the event carries a correlation id, which keeps `by_correlation`
+    sparse. `environment` and the correlation id are read off the plaintext context into
+    those keys, as an index cannot see inside `sealed`.
+
+    Args:
+        record: The event's plaintext record.
+        validated: The validated event, for the summary attributes.
+        prev_hash: The previous event's hash.
+        event_hash: This event's hash.
+        sealed: The envelope over `sealed_plaintext(record)`.
+
+    Returns:
+        The item, with no None values.
+    """
+    event = validated.event
+    item: Item = {name: value for name, value in record.items() if name not in SEALED_FIELDS}
+    actor = record.get("actor")
+    if isinstance(actor, dict):
+        item["actor"] = {name: value for name, value in actor.items() if name != "ip"}
+    tenant_id = str(record["tenant_id"])
+    seq = int(str(record["seq"]))
+    item.update(
+        {
+            "PK": stream_pk(tenant_id, event.organization_id),
+            "SK": event_sk(seq),
+            "prev_hash": prev_hash,
+            "hash": event_hash,
+            "sealed": sealed,
+            "actor_id": event.actor.id,
+        }
+    )
+    summary: dict[str, object | None] = {
         "target_type": None if event.target is None else event.target.type,
         "target_id": None if event.target is None else event.target.id,
         "target_label": None if event.target is None else event.target.label,
         "environment": _unredacted(validated, "environment"),
     }
-    item: Item = {
-        "PK": stream_pk(tenant_id, event.organization_id),
-        "SK": event_sk(seq),
-        "id": event_id,
-        "seq": seq,
-        "schema_version": SCHEMA_VERSION,
-        "tenant_id": tenant_id,
-        "organization_id": event.organization_id,
-        "action": event.action,
-        "occurred_at": occurred_at,
-        "received_at": iso(received_at),
-        "actor": event.actor.model_dump(mode="json", exclude_none=True),
-        "actor_id": event.actor.id,
-        "context": validated.context,
-        "outcome": event.outcome,
-        "dry_run": event.dry_run,
-    }
-    item.update({name: value for name, value in optional.items() if value is not None})
+    item.update({name: value for name, value in summary.items() if value is not None})
     correlation_id = _unredacted(validated, "correlation_id")
     if correlation_id is not None:
         item[CORRELATION_PK] = f"C#{tenant_id}#{event.organization_id}#{correlation_id}"
-        item[CORRELATION_SK] = f"{occurred_at}#{event_id}"
+        item[CORRELATION_SK] = f"{record['occurred_at']}#{record['id']}"
     return item
 
 
@@ -527,3 +728,56 @@ def _unredacted(validated: ValidatedEvent, field: str) -> str | None:
     if submitted is None or stored != submitted or not isinstance(stored, str):
         return None
     return stored
+
+
+def open_record(item: Mapping[str, object], plaintext: bytes) -> dict[str, JsonValue]:
+    """Rebuild an event's plaintext record from its stored item and opened `sealed` bytes.
+
+    The inverse of `event_item` and `sealed_plaintext`: what `chain.verify` checks.
+
+    Args:
+        item: The stored event item, as DynamoDB returns it.
+        plaintext: The opened `sealed` attribute.
+
+    Returns:
+        The record, with `prev_hash` and `hash` alongside its hashed fields.
+    """
+    secret = _plain(json.loads(plaintext))
+    if not isinstance(secret, dict):
+        msg = "sealed event fields are not an object"
+        raise TypeError(msg)
+    record: dict[str, JsonValue] = {
+        name: _plain(item[name]) for name in (*HASHED_FIELDS, "prev_hash", "hash") if name in item
+    }
+    record.update({name: secret[name] for name in SEALED_FIELDS if name in secret})
+    actor = record.get("actor")
+    if isinstance(actor, dict) and "actor_ip" in secret:
+        record["actor"] = {**actor, "ip": secret["actor_ip"]}
+    return record
+
+
+def _plain(value: object) -> JsonValue:
+    """Convert a value read back from DynamoDB or JSON into plain JSON types.
+
+    DynamoDB returns every number as a `Decimal`; an integral one becomes an `int` and any
+    other a `float`, which is how it was submitted.
+
+    Args:
+        value: The value to convert.
+
+    Returns:
+        The value as JSON types.
+
+    Raises:
+        TypeError: When the value holds something JSON cannot.
+    """
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dict):
+        return {str(name): _plain(inner) for name, inner in value.items()}
+    if isinstance(value, list):
+        return [_plain(inner) for inner in value]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    msg = f"{type(value).__name__} is not JSON"
+    raise TypeError(msg)

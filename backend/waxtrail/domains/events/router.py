@@ -21,6 +21,7 @@ from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_write
 from waxtrail.domains.events.schema import EventError, ValidatedEvent, request_body_schema, validate_event
 from waxtrail.domains.events.store import EventStore, WriteResult
+from waxtrail.keyring import get_keyring
 from waxtrail.settings import get_settings
 
 MAX_BODY_BYTES: Final = 1024 * 1024
@@ -52,6 +53,7 @@ class EventResult(BaseModel):
     status: EventStatus
     id: str | None = None
     seq: int | None = None
+    hash: str | None = None
     errors: list[ResultError] | None = None
     warnings: list[ResultError] | None = None
 
@@ -66,9 +68,9 @@ def event_store() -> EventStore:
     """Return the event store, a dependency tests can override.
 
     Returns:
-        The store over the event table.
+        The store over the event table, sealing with the process-wide tenant keyring.
     """
-    return EventStore(repository(get_settings()))
+    return EventStore(repository(get_settings()), get_keyring())
 
 
 def rate_limiter() -> RateLimiter:
@@ -220,6 +222,7 @@ def _ingest(raw_events: list[object], tenant_id: str, store: EventStore, receive
                 status=stored.status,
                 id=stored.id,
                 seq=stored.seq,
+                hash=stored.hash,
                 warnings=_errors(outcome.warnings) or None,
             )
         )
