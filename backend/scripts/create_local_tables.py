@@ -1,4 +1,4 @@
-"""Create the single DynamoDB table in DynamoDB Local, with its TTL attribute."""
+"""Create every DynamoDB table in DynamoDB Local, with their indexes and TTL attributes."""
 
 from __future__ import annotations
 
@@ -7,12 +7,11 @@ import os
 import sys
 from pathlib import Path
 
-import boto3
-from botocore.exceptions import ClientError
+from webbpulse.dynamodb import TableResolver, create_tables
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from waxtrail.db import TTL_ATTRIBUTE, table_definition
+from waxtrail.db import TABLES
 
 
 def parse_args() -> argparse.Namespace:
@@ -21,17 +20,17 @@ def parse_args() -> argparse.Namespace:
     Returns:
         The parsed arguments.
     """
-    parser = argparse.ArgumentParser(description="Create the DynamoDB table locally")
+    parser = argparse.ArgumentParser(description="Create the DynamoDB tables locally")
     parser.add_argument("--prefix", default=os.environ.get("DYNAMODB_TABLE_PREFIX", "waxtrail-local"))
     parser.add_argument("--endpoint-url", default=os.environ.get("DYNAMODB_ENDPOINT_URL", "http://localhost:8001"))
     parser.add_argument("--region", default=os.environ.get("AWS_DEFAULT_REGION", "us-west-2"))
     return parser.parse_args()
 
 
-def create_table(prefix: str, endpoint_url: str, region: str) -> str:
-    """Create the table when it is missing and enable its TTL attribute.
+def create_local_tables(prefix: str, endpoint_url: str, region: str) -> list[str]:
+    """Create every missing table and enable each declared TTL attribute.
 
-    An existing table is left alone, so the script is safe to rerun.
+    Existing tables are left alone, so the script is safe to rerun.
 
     Args:
         prefix: The table prefix.
@@ -39,32 +38,18 @@ def create_table(prefix: str, endpoint_url: str, region: str) -> str:
         region: The region the client signs for.
 
     Returns:
-        The physical table name.
-
-    Raises:
-        ClientError: When DynamoDB refuses the table for any reason but it existing already.
+        The physical names of every table, created or already present.
     """
     os.environ.setdefault("AWS_ACCESS_KEY_ID", "local")
     os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "local")
-    client = boto3.client("dynamodb", endpoint_url=endpoint_url, region_name=region)
-    definition = table_definition(prefix)
-    name = definition["TableName"]
-    try:
-        client.create_table(**definition)
-        client.get_waiter("table_exists").wait(TableName=name)
-    except ClientError as error:
-        if error.response.get("Error", {}).get("Code") != "ResourceInUseException":
-            raise
-    ttl = client.describe_time_to_live(TableName=name).get("TimeToLiveDescription", {})
-    if ttl.get("TimeToLiveStatus") not in {"ENABLED", "ENABLING"}:
-        client.update_time_to_live(
-            TableName=name,
-            TimeToLiveSpecification={"Enabled": True, "AttributeName": TTL_ATTRIBUTE},
-        )
-    sys.stdout.write(f"ready {name}\n")
-    return name
+    client = TableResolver(prefix, region_name=region, endpoint_url=endpoint_url).client
+    create_tables(client, TABLES, prefix)
+    names = [spec.table_name(prefix) for spec in TABLES]
+    for name in names:
+        sys.stdout.write(f"ready {name}\n")
+    return names
 
 
 if __name__ == "__main__":
     arguments = parse_args()
-    create_table(arguments.prefix, arguments.endpoint_url, arguments.region)
+    create_local_tables(arguments.prefix, arguments.endpoint_url, arguments.region)

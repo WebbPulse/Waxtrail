@@ -9,9 +9,62 @@ module "dynamodb" {
       attributes = [
         { name = "PK", type = "S" },
         { name = "SK", type = "S" },
+        { name = "correlation_pk", type = "S" },
+        { name = "correlation_sk", type = "S" },
       ]
       hash_key      = "PK"
       range_key     = "SK"
+      ttl_attribute = "expires_at"
+      global_secondary_indexes = [
+        {
+          name            = "by_correlation"
+          hash_key        = "correlation_pk"
+          range_key       = "correlation_sk"
+          projection_type = "INCLUDE"
+          non_key_attributes = [
+            "id",
+            "seq",
+            "occurred_at",
+            "action",
+            "actor_id",
+            "target_type",
+            "target_id",
+            "target_label",
+            "outcome",
+            "dry_run",
+            "environment",
+          ]
+        },
+      ]
+    }
+    api-keys = {
+      attributes = [
+        { name = "key_hash", type = "S" },
+        { name = "user_id", type = "S" },
+        { name = "tenant_id", type = "S" },
+        { name = "created_at", type = "S" },
+      ]
+      hash_key = "key_hash"
+      global_secondary_indexes = [
+        {
+          name            = "user_id-created_at-index"
+          hash_key        = "user_id"
+          range_key       = "created_at"
+          projection_type = "ALL"
+        },
+        {
+          name            = "tenant_id-created_at-index"
+          hash_key        = "tenant_id"
+          range_key       = "created_at"
+          projection_type = "ALL"
+        },
+      ]
+    }
+    rate-limits = {
+      attributes = [
+        { name = "pk", type = "S" },
+      ]
+      hash_key      = "pk"
       ttl_attribute = "expires_at"
     }
   }

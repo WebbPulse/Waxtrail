@@ -1,0 +1,370 @@
+"""`POST /v1/events` end to end over moto: auth, validation, idempotency and isolation."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from boto3.dynamodb.conditions import Key
+from webbpulse.dynamodb import Repository
+from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint, revoke
+
+from waxtrail.db import CORRELATION_PK, repository
+from waxtrail.domains.events.schema import validate_event
+from waxtrail.domains.events.store import MAX_HEAD_ATTEMPTS, EventStore, stream_pk
+from waxtrail.settings import get_settings, reset_settings_cache
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    import httpx2
+    from fastapi.testclient import TestClient
+    from mypy_boto3_dynamodb.service_resource import Table
+
+    from waxtrail.domains.events.schema import ValidatedEvent
+
+
+def bearer(tenant_id: str, scopes: tuple[str, ...] = ("events:write",)) -> dict[str, str]:
+    """Mint a stored key for a tenant and return the header that presents it.
+
+    Args:
+        tenant_id: The tenant the key belongs to.
+        scopes: The key's scopes.
+
+    Returns:
+        The Authorization header.
+    """
+    store = DynamoApiKeyStore(repository(get_settings(), API_KEYS_TABLE))
+    minted = mint(user_id=f"svc-{tenant_id}", tenant_id=tenant_id, scopes=scopes, kind="service", store=store)
+    return {"Authorization": f"Bearer {minted.plaintext}"}
+
+
+def make_event(**overrides: object) -> dict[str, Any]:
+    """Build a valid event occurring a minute ago, with fields replaced or added.
+
+    Args:
+        **overrides: Fields to set on the event.
+
+    Returns:
+        The raw event.
+    """
+    event: dict[str, Any] = {
+        "organization_id": "ws_1",
+        "action": "issue.updated",
+        "occurred_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        "actor": {"id": "usr_1"},
+    }
+    event.update(overrides)
+    return event
+
+
+def stream_items(table: Table, tenant_id: str, organization_id: str = "ws_1") -> list[dict[str, Any]]:
+    """Read every event item of one stream, in sequence order.
+
+    Args:
+        table: The event table.
+        tenant_id: The tenant.
+        organization_id: The organization.
+
+    Returns:
+        The stream's event items, without its head.
+    """
+    response = table.query(
+        KeyConditionExpression=Key("PK").eq(stream_pk(tenant_id, organization_id)) & Key("SK").begins_with("E#")
+    )
+    return list(response["Items"])
+
+
+@pytest.fixture
+def headers(table: Table) -> dict[str, str]:
+    """Present a write key for tenant `t_a`, with the tables in place.
+
+    Args:
+        table: The event table, created with every other table.
+
+    Returns:
+        The Authorization header.
+    """
+    _ = table
+    return bearer("t_a")
+
+
+def post(client: TestClient, headers: Mapping[str, str], events: Sequence[object]) -> httpx2.Response:
+    """Post a batch.
+
+    Args:
+        client: The test client.
+        headers: Request headers.
+        events: The events.
+
+    Returns:
+        The response.
+    """
+    return client.post("/v1/events", headers=dict(headers), json={"events": list(events)})
+
+
+def test_valid_batch_stores_every_event_and_returns_ids(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """Every event is created, with an id and its stream sequence, and stored once."""
+    response = post(client, headers, [make_event(), make_event(action="issue.created")])
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert [(result["index"], result["status"], result["seq"]) for result in results] == [
+        (0, "created", 1),
+        (1, "created", 2),
+    ]
+    stored = stream_items(table, "t_a")
+    assert [item["id"] for item in stored] == [result["id"] for result in results]
+    assert stored[0]["tenant_id"] == "t_a"
+    assert stored[0]["schema_version"] == 1
+
+
+def test_invalid_event_is_reported_and_nothing_of_it_is_stored(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """An invalid event gets field-level errors while its neighbours are stored."""
+    response = post(client, headers, [make_event(), make_event(action="Nope"), make_event()])
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert [result["status"] for result in results] == ["created", "invalid", "created"]
+    assert results[1]["errors"][0]["loc"] == ["action"]
+    assert "id" not in results[1]
+    assert len(stream_items(table, "t_a")) == 2
+
+
+def test_batch_where_every_event_is_invalid_answers_422(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """With nothing to store the status is 422, and the body still has a result per event."""
+    response = post(client, headers, [make_event(action="x"), {"nope": 1}])
+
+    assert response.status_code == 422
+    assert [result["status"] for result in response.json()["results"]] == ["invalid", "invalid"]
+    assert stream_items(table, "t_a") == []
+
+
+def test_too_large_event_is_rejected_naming_the_field(client: TestClient, headers: dict[str, str]) -> None:
+    """A context over 2 KB comes back `too_large` at `context`."""
+    response = post(client, headers, [make_event(context={"note": "x" * 3000})])
+
+    assert response.json()["results"][0]["errors"] == [
+        {"loc": ["context"], "code": "too_large", "msg": "The context is over 2048 bytes."}
+    ]
+
+
+def test_resending_an_idempotency_key_stores_no_duplicate(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """A replay answers `duplicate` with the stored event's id and sequence."""
+    first = post(client, headers, [make_event(idempotency_key="evt-1")]).json()["results"][0]
+    second = post(client, headers, [make_event(idempotency_key="evt-1"), make_event()]).json()["results"]
+
+    assert second[0] == {"index": 0, "status": "duplicate", "id": first["id"], "seq": first["seq"]}
+    assert second[1]["status"] == "created"
+    assert second[1]["seq"] == 2
+    assert len(stream_items(table, "t_a")) == 2
+
+
+def test_repeated_key_inside_one_batch_is_stored_once(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """The second use of a key in the same batch resolves to the first."""
+    results = post(client, headers, [make_event(idempotency_key="k"), make_event(idempotency_key="k")]).json()[
+        "results"
+    ]
+
+    assert results[0]["status"] == "created"
+    assert results[1] == {"index": 1, "status": "duplicate", "id": results[0]["id"], "seq": results[0]["seq"]}
+    assert len(stream_items(table, "t_a")) == 1
+
+
+def test_idempotency_key_past_its_window_stores_again(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """A marker whose TTL lapsed but is not yet swept no longer suppresses the replay."""
+    post(client, headers, [make_event(idempotency_key="old")])
+    table.update_item(
+        Key={"PK": "I#t_a#ws_1#old", "SK": "I"},
+        UpdateExpression="SET expires_at = :past",
+        ExpressionAttributeValues={":past": 1},
+    )
+
+    result = post(client, headers, [make_event(idempotency_key="old")]).json()["results"][0]
+
+    assert result["status"] == "created"
+    assert result["seq"] == 2
+
+
+def test_key_for_tenant_a_cannot_write_to_tenant_b(client: TestClient, table: Table, headers: dict[str, str]) -> None:
+    """The tenant comes from the key: naming another tenant in the body is refused."""
+    response = post(client, headers, [make_event(tenant_id="t_b"), make_event()])
+
+    results = response.json()["results"]
+    assert results[0]["status"] == "invalid"
+    assert results[0]["errors"][0]["loc"] == ["tenant_id"]
+    assert len(stream_items(table, "t_a")) == 1
+    assert stream_items(table, "t_b") == []
+
+
+def test_tenants_share_no_streams_or_idempotency_keys(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """The same organization and key under two tenants are two separate events."""
+    other = bearer("t_b")
+    event = make_event(idempotency_key="same")
+
+    a = post(client, headers, [event]).json()["results"][0]
+    b = post(client, other, [event]).json()["results"][0]
+
+    assert (a["status"], b["status"]) == ("created", "created")
+    assert a["id"] != b["id"]
+    assert len(stream_items(table, "t_a")) == 1
+    assert len(stream_items(table, "t_b")) == 1
+
+
+def test_streams_are_sequenced_per_organization(client: TestClient, headers: dict[str, str]) -> None:
+    """Each organization has its own sequence starting at 1."""
+    results = post(
+        client, headers, [make_event(), make_event(organization_id="ws_2"), make_event(), make_event()]
+    ).json()["results"]
+
+    assert [result["seq"] for result in results] == [1, 1, 2, 3]
+
+
+def test_a_full_batch_spans_several_transactions_in_order(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """One hundred keyed events in one stream are sequenced 1 to 100 in request order."""
+    events = [make_event(idempotency_key=f"e{n}") for n in range(100)]
+
+    results = post(client, headers, events).json()["results"]
+
+    assert [result["seq"] for result in results] == list(range(1, 101))
+    assert len(stream_items(table, "t_a")) == 100
+
+
+def test_correlation_index_is_written_only_when_the_event_carries_an_id(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """`by_correlation` stays sparse."""
+    post(client, headers, [make_event(context={"correlation_id": "turn-1"}), make_event()])
+
+    first, second = stream_items(table, "t_a")
+    assert first[CORRELATION_PK] == "C#t_a#ws_1#turn-1"
+    assert CORRELATION_PK not in second
+
+
+def test_unknown_actor_kind_is_created_with_a_warning(client: TestClient, headers: dict[str, str]) -> None:
+    """An open-set actor kind is stored, and its result says so."""
+    result = post(client, headers, [make_event(actor={"id": "x", "kind": "jira"})]).json()["results"][0]
+
+    assert result["status"] == "created"
+    assert result["warnings"][0]["code"] == "unknown_actor_kind"
+
+
+@pytest.mark.usefixtures("table")
+def test_missing_or_unknown_key_is_unauthorized(client: TestClient) -> None:
+    """No key, a malformed key and an unknown key all answer 401."""
+    assert post(client, {}, [make_event()]).status_code == 401
+    assert post(client, {"Authorization": "Bearer nope"}, [make_event()]).status_code == 401
+    assert post(client, {"Authorization": "Bearer wpk_unknown"}, [make_event()]).status_code == 401
+
+
+def test_revoked_key_is_unauthorized(client: TestClient, headers: dict[str, str]) -> None:
+    """A revoked key stops working at once."""
+    revoke(
+        headers["Authorization"].removeprefix("Bearer "), DynamoApiKeyStore(repository(get_settings(), API_KEYS_TABLE))
+    )
+
+    assert post(client, headers, [make_event()]).status_code == 401
+
+
+@pytest.mark.usefixtures("table")
+def test_key_without_write_scope_is_forbidden(client: TestClient) -> None:
+    """A read-only key cannot ingest."""
+    assert post(client, bearer("t_a", ("events:read",)), [make_event()]).status_code == 403
+
+
+def test_tenant_over_its_rate_limit_is_refused(
+    client: TestClient, headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second request in a window of one answers 429 with Retry-After."""
+    monkeypatch.setenv("INGEST_RATE_LIMIT", "1")
+    reset_settings_cache()
+
+    assert post(client, headers, [make_event()]).status_code == 200
+    refused = post(client, headers, [make_event()])
+
+    assert refused.status_code == 429
+    assert "retry-after" in refused.headers
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"events": []}',
+        b'{"events": {}}',
+        b'{"events": [{}], "extra": 1}',
+        b"[]",
+        b"{not json",
+        b'{"events": [{"payload": {"x": NaN}}]}',
+    ],
+)
+def test_malformed_batches_answer_422(client: TestClient, headers: dict[str, str], body: bytes) -> None:
+    """Anything but `{"events": [...]}` of valid JSON is refused as a whole."""
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.status_code == 422
+
+
+def test_more_than_one_hundred_events_answer_422(client: TestClient, headers: dict[str, str]) -> None:
+    """A batch is at most 100 events."""
+    assert post(client, headers, [make_event()] * 101).status_code == 422
+
+
+def test_body_over_one_mebibyte_answers_413(client: TestClient, headers: dict[str, str]) -> None:
+    """The body cap is enforced before decoding."""
+    body = b'{"events": [' + b" " * (1024 * 1024) + b"]}"
+
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.status_code == 413
+
+
+class RacingRepository(Repository):
+    """A repository where another writer always advances the stream head first."""
+
+    def transact_write(self, actions: Sequence[Mapping[str, Any]], *, client_request_token: str | None = None) -> None:
+        """Bump the head as a concurrent writer would, then run the transaction.
+
+        Args:
+            actions: The transaction's actions.
+            client_request_token: The idempotency token.
+        """
+        self.table.update_item(
+            Key={"PK": stream_pk("t_a", "ws_1"), "SK": "HEAD"},
+            UpdateExpression="ADD seq :one",
+            ExpressionAttributeValues={":one": 1},
+        )
+        super().transact_write(actions, client_request_token=client_request_token)
+
+
+@pytest.mark.usefixtures("table")
+def test_a_stream_that_keeps_moving_reports_stream_busy() -> None:
+    """After `MAX_HEAD_ATTEMPTS` lost races the events come back `stream_busy`, unstored."""
+    settings = get_settings()
+    pauses: list[float] = []
+    store = EventStore(RacingRepository("main", prefix=settings.dynamodb_table_prefix), sleep=pauses.append)
+    received_at = datetime.now(UTC)
+    validated = validate_event(make_event(), received_at=received_at)
+    assert not isinstance(validated, list)
+    events: list[tuple[int, ValidatedEvent]] = [(0, validated), (1, validated)]
+
+    results = store.append_batch("t_a", events, received_at=received_at)
+
+    assert {result.status for result in results.values()} == {"stream_busy"}
+    assert len(pauses) == MAX_HEAD_ATTEMPTS - 1

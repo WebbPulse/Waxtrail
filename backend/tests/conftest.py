@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
-from webbpulse.testing import create_table
+from webbpulse.dynamodb import create_tables
 
-from waxtrail.db import TTL_ATTRIBUTE, table_definition
+from waxtrail.db import TABLES
 from waxtrail.settings import get_settings, reset_settings_cache
 from waxtrail.wiring import build_app
 
@@ -48,21 +48,17 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def table(dynamodb_resource: DynamoDBServiceResource) -> Table:
-    """Create the single table in the package's mocked AWS.
+    """Create every table in the package's mocked AWS and return the event table.
 
     Args:
         dynamodb_resource: The mocked DynamoDB service resource.
 
     Returns:
-        The created table resource.
+        The event table resource.
     """
-    definition = table_definition(get_settings().dynamodb_table_prefix)
-    return create_table(
-        dynamodb_resource,
-        definition["TableName"],
-        ttl_attribute=TTL_ATTRIBUTE,
-        request=dict(definition),
-    )
+    prefix = get_settings().dynamodb_table_prefix
+    create_tables(dynamodb_resource.meta.client, TABLES, prefix, wait=False, allow_aws=True)
+    return dynamodb_resource.Table(TABLES[0].table_name(prefix))
 
 
 @pytest.fixture
