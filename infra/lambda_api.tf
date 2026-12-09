@@ -18,10 +18,29 @@ locals {
           "dynamodb:Query",
           "dynamodb:UpdateItem",
         ]
-        Resource = concat(
-          module.dynamodb.table_arns_list,
-          [for arn in module.dynamodb.table_arns_list : "${arn}/index/*"],
-        )
+        Resource = [
+          module.dynamodb.table_arns["main"],
+          "${module.dynamodb.table_arns["main"]}/index/*",
+        ]
+      },
+      {
+        Sid    = "ApiKeysTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["api-keys"]]
+      },
+      {
+        Sid    = "RateLimitsTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["rate-limits"]]
       },
     ]
   })

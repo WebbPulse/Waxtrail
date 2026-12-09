@@ -8,9 +8,11 @@ field-level `EventError`s. Size caps are rejections that name the field, never t
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Final, Literal
 
 from pydantic import (
@@ -60,6 +62,16 @@ _LENGTH_ERRORS: Final = frozenset({"string_too_long", "too_long"})
 """Pydantic error types that are size caps, reported as `too_large`."""
 
 _REDACTION: Final = Redaction()
+
+INVALID_NUMBER: Final = "invalid_number"
+"""The error code for a JSON number DynamoDB cannot store."""
+
+MAX_NUMBER_DIGITS: Final = 38
+"""DynamoDB's number precision, in significant digits."""
+
+MIN_NUMBER_EXPONENT: Final = -130
+MAX_NUMBER_EXPONENT: Final = 125
+"""The adjusted exponent range of a nonzero DynamoDB number."""
 """The same default scrubbing `webbpulse.audit` applies to its own payloads."""
 
 ActionName = Annotated[str, StringConstraints(max_length=128, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$")]
@@ -261,6 +273,50 @@ def _size_errors(raw: dict[str, object]) -> list[EventError]:
     return errors
 
 
+def _storable(number: float) -> bool:
+    """Tell whether DynamoDB can store a JSON number exactly as decoded.
+
+    Args:
+        number: A decoded int or float.
+
+    Returns:
+        False for infinities, NaN, more than 38 significant digits, or a magnitude outside
+        1e-130 to 1e126.
+    """
+    if isinstance(number, float) and not math.isfinite(number):
+        return False
+    decimal = Decimal(str(number)) if isinstance(number, float) else Decimal(number)
+    significant = len("".join(map(str, decimal.as_tuple().digits)).rstrip("0"))
+    if significant == 0:
+        return True
+    return significant <= MAX_NUMBER_DIGITS and MIN_NUMBER_EXPONENT <= decimal.adjusted() <= MAX_NUMBER_EXPONENT
+
+
+def _number_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[EventError]:
+    """Find every number in a decoded event that DynamoDB would refuse to store.
+
+    Args:
+        value: A decoded JSON value.
+        loc: Where `value` sits in the event.
+
+    Returns:
+        An `invalid_number` error at each such number.
+    """
+    if isinstance(value, dict):
+        return [error for key, item in value.items() for error in _number_errors(item, (*loc, str(key)))]
+    if isinstance(value, list):
+        return [error for index, item in enumerate(value) for error in _number_errors(item, (*loc, index))]
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and not _storable(value):
+        return [
+            EventError(
+                loc=loc,
+                code=INVALID_NUMBER,
+                msg="A number must be finite, with at most 38 significant digits, between 1e-130 and 1e126.",
+            )
+        ]
+    return []
+
+
 def _kind_warnings(event: EventIn) -> tuple[EventError, ...]:
     """Note every actor kind outside `KNOWN_ACTOR_KINDS`.
 
@@ -293,7 +349,7 @@ def validate_event(raw: object, *, received_at: datetime) -> ValidatedEvent | li
     if not isinstance(raw, dict):
         return [EventError(loc=(), code="model_type", msg="An event must be a JSON object.")]
     event_object: dict[str, object] = {str(key): value for key, value in raw.items()}
-    errors = _size_errors(event_object)
+    errors = _size_errors(event_object) + _number_errors(event_object)
     try:
         event = EventIn.model_validate(event_object)
     except ValidationError as error:

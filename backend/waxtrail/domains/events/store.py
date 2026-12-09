@@ -16,6 +16,7 @@ writer, retried with jittered backoff and then reported as `stream_busy`.
 
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Literal
 
 from boto3.dynamodb.conditions import Attr
+from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import TransactionCanceled, new_ulid
 
 from waxtrail.db import CORRELATION_PK, CORRELATION_SK, TTL_ATTRIBUTE
@@ -49,6 +51,24 @@ IDEMPOTENCY_WINDOW: Final = timedelta(days=7)
 
 HEAD_SK: Final = "HEAD"
 MARKER_SK: Final = "I"
+
+CONTENDED_REASONS: Final = frozenset(
+    {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded", "RequestLimitExceeded"}
+)
+"""Cancellation reasons that mean another writer or the table's capacity got in the way."""
+
+CONTENDED_ERRORS: Final = frozenset(
+    {
+        "TransactionInProgressException",
+        "ThrottlingException",
+        "ProvisionedThroughputExceededException",
+        "RequestLimitExceeded",
+        "InternalServerError",
+    }
+)
+"""Error codes for a whole transaction refused for contention or capacity, worth retrying."""
+
+_LOG: Final = logging.getLogger(__name__)
 
 WriteStatus = Literal["created", "duplicate", "stream_busy"]
 
@@ -129,6 +149,49 @@ def iso(moment: datetime) -> str:
         The rendered timestamp.
     """
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _contended(cancelled: TransactionCanceled) -> bool:
+    """Tell whether a cancelled transaction lost to a concurrent writer or to capacity.
+
+    Args:
+        cancelled: The cancellation, with one reason per action.
+
+    Returns:
+        True when retrying the chunk against a fresh head can succeed.
+    """
+    return cancelled.conditional_check_failed or any(
+        reason.get("Code") in CONTENDED_REASONS for reason in cancelled.reasons
+    )
+
+
+def _error_code(error: ClientError) -> str:
+    """Read a botocore client error's code.
+
+    Args:
+        error: The error.
+
+    Returns:
+        The code, empty when the response carries none.
+    """
+    return str(error.response.get("Error", {}).get("Code", ""))
+
+
+def _failure_summary(error: Exception) -> str:
+    """Describe a failed chunk write by its codes alone, never its items.
+
+    Args:
+        error: What the write raised.
+
+    Returns:
+        The exception type and its DynamoDB codes.
+    """
+    if isinstance(error, TransactionCanceled):
+        codes = ",".join(str(reason.get("Code", "")) for reason in error.reasons)
+        return f"{type(error).__name__}[{codes}]"
+    if isinstance(error, ClientError):
+        return f"{type(error).__name__}[{_error_code(error)}]"
+    return type(error).__name__
 
 
 def _jitter(attempt: int) -> float:
@@ -215,7 +278,11 @@ class EventStore:
         results: dict[int, WriteResult] = {}
         for start in range(0, len(pending), CHUNK_SIZE):
             chunk = pending[start : start + CHUNK_SIZE]
-            chunk_results = self._write_chunk(tenant_id, organization_id, chunk, received_at)
+            try:
+                chunk_results = self._write_chunk(tenant_id, organization_id, chunk, received_at)
+            except (TransactionCanceled, ClientError, BotoCoreError) as error:
+                _LOG.warning("Chunk write failed, reporting stream_busy: %s", _failure_summary(error))
+                chunk_results = {item.index: BUSY for item in chunk}
             results.update(chunk_results)
             if any(result.status == "stream_busy" for result in chunk_results.values()):
                 results.update({item.index: BUSY for item in pending[start + CHUNK_SIZE :]})
@@ -254,23 +321,33 @@ class EventStore:
             try:
                 self._repo.transact_write(actions)
             except TransactionCanceled as cancelled:
-                if not cancelled.conditional_check_failed:
-                    raise
-                duplicates = self._duplicates(tenant_id, organization_id, cancelled.reasons, roles)
+                duplicates = (
+                    self._duplicates(tenant_id, organization_id, cancelled.reasons, roles)
+                    if cancelled.conditional_check_failed
+                    else {}
+                )
                 if duplicates:
                     results.update(duplicates)
                     remaining = [item for item in remaining if item.index not in duplicates]
                     continue
-                lost_races += 1
-                if lost_races >= MAX_HEAD_ATTEMPTS:
-                    results.update({item.index: BUSY for item in remaining})
-                    return results
-                self._sleep(_jitter(lost_races))
-                continue
-            results.update(
-                {item.index: WriteResult("created", item.id, head + offset) for offset, item in enumerate(remaining, 1)}
-            )
-            remaining = []
+                if not _contended(cancelled):
+                    raise
+            except ClientError as error:
+                if _error_code(error) not in CONTENDED_ERRORS:
+                    raise
+            else:
+                results.update(
+                    {
+                        item.index: WriteResult("created", item.id, head + offset)
+                        for offset, item in enumerate(remaining, 1)
+                    }
+                )
+                return results
+            lost_races += 1
+            if lost_races >= MAX_HEAD_ATTEMPTS:
+                results.update({item.index: BUSY for item in remaining})
+                return results
+            self._sleep(_jitter(lost_races))
         return results
 
     def _head_seq(self, tenant_id: str, organization_id: str) -> int:
@@ -405,7 +482,7 @@ def event_item(tenant_id: str, validated: ValidatedEvent, event_id: str, seq: in
         "target_type": None if event.target is None else event.target.type,
         "target_id": None if event.target is None else event.target.id,
         "target_label": None if event.target is None else event.target.label,
-        "environment": None if event.context is None else event.context.environment,
+        "environment": _unredacted(validated, "environment"),
     }
     item: Item = {
         "PK": stream_pk(tenant_id, event.organization_id),
@@ -425,8 +502,28 @@ def event_item(tenant_id: str, validated: ValidatedEvent, event_id: str, seq: in
         "dry_run": event.dry_run,
     }
     item.update({name: value for name, value in optional.items() if value is not None})
-    correlation_id = None if event.context is None else event.context.correlation_id
+    correlation_id = _unredacted(validated, "correlation_id")
     if correlation_id is not None:
         item[CORRELATION_PK] = f"C#{tenant_id}#{event.organization_id}#{correlation_id}"
         item[CORRELATION_SK] = f"{occurred_at}#{event_id}"
     return item
+
+
+def _unredacted(validated: ValidatedEvent, field: str) -> str | None:
+    """Read a typed context field for a flat attribute or index key, only if redaction left it alone.
+
+    Flat attributes and index keys cannot be scrubbed later, so a value redaction changed in
+    any way is left out of them; the redacted form stays in the stored `context`.
+
+    Args:
+        validated: The validated event, whose `context` is already redacted.
+        field: The typed context field, such as `environment` or `correlation_id`.
+
+    Returns:
+        The value, or None when it is absent or was redacted.
+    """
+    submitted = None if validated.event.context is None else getattr(validated.event.context, field)
+    stored = validated.context.get(field)
+    if submitted is None or stored != submitted or not isinstance(stored, str):
+        return None
+    return stored

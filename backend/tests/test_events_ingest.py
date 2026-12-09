@@ -7,12 +7,13 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
-from webbpulse.dynamodb import Repository
+from botocore.exceptions import ClientError
+from webbpulse.dynamodb import Repository, TransactionCanceled
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint, revoke
 
-from waxtrail.db import CORRELATION_PK, repository
+from waxtrail.db import CORRELATION_PK, TABLE, repository
 from waxtrail.domains.events.schema import validate_event
-from waxtrail.domains.events.store import MAX_HEAD_ATTEMPTS, EventStore, stream_pk
+from waxtrail.domains.events.store import CHUNK_SIZE, MAX_HEAD_ATTEMPTS, EventStore, stream_pk
 from waxtrail.settings import get_settings, reset_settings_cache
 
 if TYPE_CHECKING:
@@ -368,3 +369,164 @@ def test_a_stream_that_keeps_moving_reports_stream_busy() -> None:
 
     assert {result.status for result in results.values()} == {"stream_busy"}
     assert len(pauses) == MAX_HEAD_ATTEMPTS - 1
+
+
+class ScriptedRepository(Repository):
+    """A repository whose transactions fail as scripted, then run for real."""
+
+    failures: list[Exception]
+    commits_before_failing: int
+
+    def __init__(self, failures: Sequence[Exception], *, commits_before_failing: int = 0) -> None:
+        """Bind to the main table with a script of failures.
+
+        Args:
+            failures: Raised in order, one per transaction, once the commits are spent.
+            commits_before_failing: How many transactions run for real before the script starts.
+        """
+        super().__init__(TABLE, prefix=get_settings().dynamodb_table_prefix)
+        self.failures = list(failures)
+        self.commits_before_failing = commits_before_failing
+
+    def transact_write(self, actions: Sequence[Mapping[str, Any]], *, client_request_token: str | None = None) -> None:
+        """Run the transaction, or raise the next scripted failure.
+
+        Args:
+            actions: The transaction's actions.
+            client_request_token: The idempotency token.
+
+        Raises:
+            Exception: The next scripted failure, when one is due.
+        """
+        if self.commits_before_failing == 0 and self.failures:
+            raise self.failures.pop(0)
+        self.commits_before_failing = max(0, self.commits_before_failing - 1)
+        super().transact_write(actions, client_request_token=client_request_token)
+
+
+def conflict() -> TransactionCanceled:
+    """Build the cancellation DynamoDB raises when another transaction holds an item.
+
+    Returns:
+        A cancellation whose head update conflicted.
+    """
+    return TransactionCanceled([{"Code": "None"}, {"Code": "TransactionConflict"}])
+
+
+def client_error(code: str) -> ClientError:
+    """Build a botocore client error with one code.
+
+    Args:
+        code: The DynamoDB error code.
+
+    Returns:
+        The error.
+    """
+    return ClientError({"Error": {"Code": code, "Message": code}}, "TransactWriteItems")
+
+
+def validated_events(count: int) -> list[tuple[int, ValidatedEvent]]:
+    """Validate `count` events for stream `t_a`/`ws_1`.
+
+    Args:
+        count: How many.
+
+    Returns:
+        Each with its index.
+    """
+    events: list[tuple[int, ValidatedEvent]] = []
+    for index in range(count):
+        validated = validate_event(make_event(), received_at=datetime.now(UTC))
+        assert not isinstance(validated, list)
+        events.append((index, validated))
+    return events
+
+
+@pytest.mark.usefixtures("table")
+def test_transaction_conflicts_are_retried_then_reported_busy() -> None:
+    """A head conflict is a lost race: backed off, retried, then `stream_busy`, never a 500."""
+    pauses: list[float] = []
+    store = EventStore(ScriptedRepository([conflict() for _ in range(MAX_HEAD_ATTEMPTS)]), sleep=pauses.append)
+
+    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+
+    assert {result.status for result in results.values()} == {"stream_busy"}
+    assert len(pauses) == MAX_HEAD_ATTEMPTS - 1
+
+
+@pytest.mark.usefixtures("table")
+@pytest.mark.parametrize(
+    "failure",
+    [conflict(), TransactionCanceled([{"Code": "ThrottlingError"}]), client_error("TransactionInProgressException")],
+)
+def test_a_contended_transaction_succeeds_on_retry(failure: Exception) -> None:
+    """One conflict or throttle is retried against a fresh head and then commits."""
+    pauses: list[float] = []
+    store = EventStore(ScriptedRepository([failure]), sleep=pauses.append)
+
+    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+
+    assert [(result.status, result.seq) for result in results.values()] == [("created", 1), ("created", 2)]
+    assert len(pauses) == 1
+
+
+def test_a_failed_chunk_keeps_earlier_chunks_and_reports_the_rest_busy(table: Table) -> None:
+    """A chunk that fails outright never turns committed chunks into a 500."""
+    store = EventStore(ScriptedRepository([client_error("ValidationException")], commits_before_failing=1))
+
+    results = store.append_batch("t_a", validated_events(CHUNK_SIZE + 5), received_at=datetime.now(UTC))
+
+    statuses = [results[index].status for index in range(CHUNK_SIZE + 5)]
+    assert statuses == ["created"] * CHUNK_SIZE + ["stream_busy"] * 5
+    assert len(stream_items(table, "t_a")) == CHUNK_SIZE
+
+
+def test_redacted_correlation_and_environment_never_reach_flat_attributes(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """Secret-shaped context values stay redacted in `context` and out of the index key and summary."""
+    github_token = "ghp_" + "a" * 36
+    stripe_key = "sk_live_" + "b" * 24
+
+    post(client, headers, [make_event(context={"correlation_id": github_token, "environment": stripe_key})])
+
+    (item,) = stream_items(table, "t_a")
+    assert CORRELATION_PK not in item
+    assert "environment" not in item
+    assert item["context"] == {"correlation_id": "[redacted]", "environment": "[redacted]"}
+    assert github_token not in str(item)
+    assert stripe_key not in str(item)
+
+
+@pytest.mark.parametrize("number", [b"1e400", b"-1e400", b"1" * 39, b"1e126", b"1e-131"])
+def test_numbers_dynamodb_cannot_store_are_invalid_per_event(
+    client: TestClient, table: Table, headers: dict[str, str], number: bytes
+) -> None:
+    """An unstorable number fails its own event with `invalid_number`; its neighbour is stored."""
+    good = make_event()
+    body = (
+        b'{"events": [{"organization_id": "ws_1", "action": "issue.updated", "occurred_at": "'
+        + good["occurred_at"].encode()
+        + b'", "actor": {"id": "u"}, "payload": {"n": '
+        + number
+        + b'}}, {"organization_id": "ws_1", "action": "issue.updated", "occurred_at": "'
+        + good["occurred_at"].encode()
+        + b'", "actor": {"id": "u"}}]}'
+    )
+
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.status_code == 200
+    first, second = response.json()["results"]
+    assert first["status"] == "invalid"
+    assert {"loc": ["payload", "n"], "code": "invalid_number"}.items() <= first["errors"][0].items()
+    assert second["status"] == "created"
+    assert len(stream_items(table, "t_a")) == 1
+
+
+def test_numbers_at_dynamodb_limits_are_stored(client: TestClient, table: Table, headers: dict[str, str]) -> None:
+    """Thirty-eight digits, 9.9e125 and 1e-130 are all storable."""
+    payload = {"digits": int("9" * 38), "large": 9.9e125, "small": 1e-130, "zero": 0.0}
+
+    assert post(client, headers, [make_event(payload=payload)]).json()["results"][0]["status"] == "created"
+    assert len(stream_items(table, "t_a")) == 1
