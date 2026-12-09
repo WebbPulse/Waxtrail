@@ -1,0 +1,72 @@
+locals {
+  lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
+  api_runtime_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "MainTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:BatchGetItem",
+          "dynamodb:BatchWriteItem",
+          "dynamodb:ConditionCheckItem",
+          "dynamodb:DeleteItem",
+          "dynamodb:DescribeTable",
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = concat(
+          module.dynamodb.table_arns_list,
+          [for arn in module.dynamodb.table_arns_list : "${arn}/index/*"],
+        )
+      },
+    ]
+  })
+}
+
+module "api_lambda" {
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
+  version = "2.52.0"
+
+  name = local.prefix
+
+  code_delivery = "ci"
+
+  artifact = {
+    s3_bucket = local.lambda_artifact_bucket_name
+    s3_key    = var.bootstrap_artifact_s3_key
+  }
+
+  memory_size = 1024
+  timeout     = 15
+
+  environment_variables = {
+    ENVIRONMENT           = var.environment
+    SERVICE_NAME          = "waxtrail-api"
+    DYNAMODB_TABLE_PREFIX = local.prefix
+  }
+
+  api_role = {
+    inline_policies = {
+      api-runtime = local.api_runtime_policy
+    }
+  }
+
+  log_retention_days    = 7
+  log_format            = "JSON"
+  application_log_level = "INFO"
+  system_log_level      = "INFO"
+
+  tracing_mode = "Active"
+
+  lambda_permission_statement_id = "AllowAPIGatewayInvokeLive-api"
+}
+
+resource "aws_iam_role_policy" "github_actions_api_lambda_deploy" {
+  name   = "lambda-api-deploy"
+  role   = module.github_actions_role.role_name
+  policy = module.api_lambda.deploy_policy_json
+}

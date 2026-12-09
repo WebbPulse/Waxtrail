@@ -1,0 +1,37 @@
+name: E2E
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Deploy Backend]
+    types: [completed]
+    branches: [main, staging]
+  push:
+    branches: [staging, main]
+    paths: ["infra/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.event.workflow_run.head_branch || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: Verify the deployed environment
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      checks: write
+    uses: WebbPulse/.github/.github/workflows/e2e.yml@v3
+    with:
+      deploy-workflows: "Deploy Backend"
+      working-directory: backend
+      install-command: uv sync --locked --group e2e
+      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts=' || '-o addopts= -n auto --dist loadgroup' }}
+      codeartifact-domain: webbpulse
+      read-only-environments: "production,staging"
+      terraform-workspaces: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'Waxtrail-production' || 'Waxtrail-staging' }}
+      terraform-timeout-minutes: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 45 || 20 }}
