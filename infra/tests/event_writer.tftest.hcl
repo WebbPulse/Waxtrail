@@ -1,0 +1,225 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+variables {
+  environment               = "staging"
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "event_table_is_append_only_for_every_writer" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.api_runtime_policy).Statement :
+      length(setintersection(toset(statement.Action), toset(local.forbidden_event_actions))) == 0
+      if statement.Sid == "MainTable"
+    ])
+    error_message = "The API role may not update or delete event items: only GetItem and PutItem write the main table."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      length(setintersection(toset(statement.Action), setsubtract(toset(local.forbidden_event_actions), ["dynamodb:DeleteItem"]))) == 0
+    ])
+    error_message = "The checkpoint role may not update event items or delete them in bulk."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      !contains(statement.Action, "dynamodb:PutItem")
+    ])
+    error_message = "The checkpoint role may not put any item: a PutItem on the event table could overwrite events, idempotency markers or heads."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      try(statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"], []) == ["D#*"]
+      if contains(statement.Action, "dynamodb:DeleteItem")
+    ])
+    error_message = "Every DeleteItem the checkpoint role holds must be limited to dirty-mark items, whose keys start with D#."
+  }
+
+  assert {
+    condition = length([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement : statement
+      if contains(statement.Action, "dynamodb:DeleteItem")
+    ]) == 1
+    error_message = "The checkpoint role clears dirty marks through exactly one DeleteItem statement."
+  }
+
+  assert {
+    condition     = toset(local.event_writer_actions) == toset(["dynamodb:GetItem", "dynamodb:PutItem"])
+    error_message = "The event writer actions changed; an append-only table needs only GetItem and PutItem."
+  }
+}
+
+run "checkpoint_bucket_is_compliance_locked_from_creation" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.checkpoints.object_lock_enabled == true
+    error_message = "Object Lock must be enabled when the checkpoint bucket is created."
+  }
+
+  assert {
+    condition     = one(one(aws_s3_bucket_object_lock_configuration.checkpoints.rule).default_retention).mode == "COMPLIANCE"
+    error_message = "Checkpoints must be held in compliance mode, which not even the root user can lift."
+  }
+
+  assert {
+    condition     = one(one(aws_s3_bucket_object_lock_configuration.checkpoints.rule).default_retention).days == 1
+    error_message = "The default retention must come from checkpoint_retention_days."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in data.aws_iam_policy_document.checkpoints_bucket.statement :
+      statement.effect == "Deny"
+      && toset(statement.actions) == toset(["s3:PutObject"])
+      && contains(statement.resources, "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012/*")
+      && anytrue([for condition in statement.condition : condition.test == "Null" && condition.variable == "s3:if-none-match" && toset(condition.values) == toset(["true"])])
+      && anytrue([for principal in statement.principals : principal.type == "*" && contains(principal.identifiers, "*")])
+    ])
+    error_message = "The bucket policy must deny any PutObject that does not carry If-None-Match, so no principal can write over a checkpoint."
+  }
+
+  assert {
+    condition     = aws_scheduler_schedule.checkpoint.schedule_expression == "rate(15 minutes)"
+    error_message = "The checkpoint job runs every 15 minutes by default."
+  }
+}
+
+run "retention_days_must_be_whole_and_positive" {
+  command = plan
+
+  variables {
+    checkpoint_retention_days = 0
+  }
+
+  expect_failures = [var.checkpoint_retention_days]
+}
+
+run "checkpoint_role_cannot_shred_tenants" {
+  command = plan
+
+  assert {
+    condition     = local.key_service_role_names == [module.api_lambda.role_name]
+    error_message = "Only the API role holds the module's key-service policy, which can delete KEK rows; the checkpoint role gets its own narrower one."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      !contains(statement.Resource, module.tenant_foundation.key_store_table_arn) || length(setintersection(toset(statement.Action), toset(["dynamodb:DeleteItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:BatchWriteItem", "dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate", "dynamodb:PartiQLDelete", "dynamodb:*"]))) == 0
+    ])
+    error_message = "The checkpoint role may only read the key store: it can neither create, overwrite nor delete a KEK row."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      !contains(statement.Action, "kms:RotateKeyOnDemand") && !contains(statement.Action, "kms:GenerateDataKeyWithoutPlaintext") && !contains(statement.Action, "kms:*")
+    ])
+    error_message = "The checkpoint role may only unwrap existing KEKs: it may not mint new ones or rotate the pooled key."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      try(statement.Condition.StringEquals["kms:EncryptionContext:product"], "") == "waxtrail" && try(statement.Condition.Null["kms:EncryptionContext:org_id"], "") == "false"
+      if anytrue([for action in statement.Action : startswith(action, "kms:")])
+    ])
+    error_message = "The checkpoint role's KMS use must be bound to this product and to an org."
+  }
+}
+
+run "failed_checkpoints_raise_an_alarm" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.checkpoint_failures.namespace == "Waxtrail"
+      && aws_cloudwatch_metric_alarm.checkpoint_failures.metric_name == "CheckpointFailed"
+      && aws_cloudwatch_metric_alarm.checkpoint_failures.dimensions["Environment"] == "staging"
+      && aws_cloudwatch_metric_alarm.checkpoint_failures.statistic == "Sum"
+    )
+    error_message = "The alarm must watch the CheckpointFailed count the checkpoint job emits for this environment."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.checkpoint_failures.threshold == 0
+      && aws_cloudwatch_metric_alarm.checkpoint_failures.comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.checkpoint_failures.evaluation_periods == 1
+    )
+    error_message = "A single failed checkpoint in one run must raise the alarm."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.checkpoint_failures.period == 900 && aws_cloudwatch_metric_alarm.checkpoint_failures.treat_missing_data == "notBreaching"
+    error_message = "The alarm period follows the checkpoint interval, and a quiet run that emits nothing is not a failure."
+  }
+}

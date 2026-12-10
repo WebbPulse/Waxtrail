@@ -1,0 +1,196 @@
+name: Deploy Backend
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, staging]
+    paths:
+      - "backend/**"
+      - "!backend/tests/**"
+      - "!backend/e2e/**"
+      - "!backend/scripts/**"
+      - "!backend/README.md"
+      - ".github/workflows/deploy-backend.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: backend-deploy-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  target:
+    name: Check the deploy target
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    permissions:
+      contents: read
+    outputs:
+      environment: ${{ steps.values.outputs.environment }}
+    steps:
+      - name: Fail unless the environment names a deploy target
+        id: values
+        env:
+          ENVIRONMENT: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+          LAMBDA_ARTIFACT_BUCKET: ${{ vars.LAMBDA_ARTIFACT_BUCKET }}
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          MISSING=0
+          for NAME in LAMBDA_ARTIFACT_BUCKET AWS_DEPLOY_ROLE_ARN; do
+            if [ -z "${!NAME}" ]; then
+              echo "::error::vars.${NAME} is not set on the ${ENVIRONMENT} environment, so there is no deploy target."
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
+          echo "environment=${ENVIRONMENT}" >> "$GITHUB_OUTPUT"
+
+  zip:
+    needs: target
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@84fd30388f224ceecf8317646ce03856b98f29c2
+    with:
+      environment: ${{ needs.target.outputs.environment }}
+      artifact-name: waxtrail-api
+      source-paths: |
+        backend/waxtrail
+        backend/run.sh
+      handler: run.sh
+      import-target: waxtrail.lambda_api
+      lockfile: backend/uv.lock
+      seed-bootstrap-key: lambda/waxtrail-api/bootstrap.zip
+      require-bucket: true
+      aws-region: us-west-2
+
+  publish-zip:
+    name: Publish the zip to the API function
+    needs: [target, zip]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ needs.target.outputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@cbe3b392738ccf3f987d68400dafcf4b0624a56c # v6.2.4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Publish the zip and move the live alias
+        env:
+          FUNCTION_NAME: waxtrail-${{ needs.target.outputs.environment }}-api
+          ALIAS: live
+          BUCKET: ${{ needs.zip.outputs.s3-bucket }}
+          KEY: ${{ needs.zip.outputs.s3-key }}
+          OBJECT_VERSION: ${{ needs.zip.outputs.s3-object-version }}
+        run: |
+          set -euo pipefail
+          GET_ERR=$(mktemp)
+          if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then
+            if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$GET_ERR"; then
+              echo "::warning::${FUNCTION_NAME} is not provisioned yet, or the deploy role does not yet carry its deploy policy. Nothing is published; Terraform creates it from the bootstrap zip, and the next deploy publishes."
+              exit 0
+            fi
+            cat "$GET_ERR" >&2
+            exit 1
+          fi
+          VERSION_ARGS=()
+          if [ -n "$OBJECT_VERSION" ]; then
+            VERSION_ARGS=(--s3-object-version "$OBJECT_VERSION")
+          fi
+          VERSION=$(aws lambda update-function-code --function-name "$FUNCTION_NAME" \
+            --s3-bucket "$BUCKET" --s3-key "$KEY" "${VERSION_ARGS[@]}" \
+            --publish --query Version --output text)
+          aws lambda wait published-version-active --function-name "$FUNCTION_NAME" --qualifier "$VERSION"
+          aws lambda update-alias --function-name "$FUNCTION_NAME" --name "$ALIAS" \
+            --function-version "$VERSION" > /dev/null
+          echo "${FUNCTION_NAME}:${ALIAS} -> ${VERSION} (s3://${BUCKET}/${KEY})"
+          {
+            echo "### ${FUNCTION_NAME}"
+            echo ""
+            echo "| Alias | Version | Object |"
+            echo "| --- | --- | --- |"
+            echo "| \`${ALIAS}\` | ${VERSION} | \`s3://${BUCKET}/${KEY}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the zip to the scheduled job functions
+        env:
+          ENVIRONMENT: ${{ needs.target.outputs.environment }}
+          BUCKET: ${{ needs.zip.outputs.s3-bucket }}
+          KEY: ${{ needs.zip.outputs.s3-key }}
+          OBJECT_VERSION: ${{ needs.zip.outputs.s3-object-version }}
+        run: |
+          set -euo pipefail
+          VERSION_ARGS=()
+          if [ -n "$OBJECT_VERSION" ]; then
+            VERSION_ARGS=(--s3-object-version "$OBJECT_VERSION")
+          fi
+          for JOB in checkpoint daily-root; do
+            FUNCTION_NAME="waxtrail-${ENVIRONMENT}-${JOB}"
+            GET_ERR=$(mktemp)
+            if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then
+              if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$GET_ERR"; then
+                echo "::warning::${FUNCTION_NAME} is not provisioned yet, or the deploy role does not yet carry its deploy policy. Nothing is published; Terraform creates it from the bootstrap zip, and the next deploy publishes."
+                continue
+              fi
+              cat "$GET_ERR" >&2
+              exit 1
+            fi
+            aws lambda update-function-code --function-name "$FUNCTION_NAME" \
+              --s3-bucket "$BUCKET" --s3-key "$KEY" "${VERSION_ARGS[@]}" > /dev/null
+            aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
+            echo "${FUNCTION_NAME} -> s3://${BUCKET}/${KEY}"
+            {
+              echo ""
+              echo "### ${FUNCTION_NAME}"
+              echo ""
+              echo "Runs \`s3://${BUCKET}/${KEY}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Smoke the live alias with GET /health
+        env:
+          FUNCTION_NAME: waxtrail-${{ needs.target.outputs.environment }}-api
+          ALIAS: live
+          SMOKE_USER_AGENT: waxtrail-deploy-smoke
+        run: |
+          set -euo pipefail
+          jq -n --arg agent "$SMOKE_USER_AGENT" '{
+            version: "2.0", routeKey: "GET /health", rawPath: "/health", rawQueryString: "",
+            headers: {accept: "application/json", host: "smoke.invoke.local", "user-agent": $agent},
+            requestContext: {
+              accountId: "anonymous", apiId: "smoke", domainName: "smoke.invoke.local",
+              http: {method: "GET", path: "/health", protocol: "HTTP/1.1", sourceIp: "127.0.0.1", userAgent: $agent},
+              requestId: "smoke", routeKey: "GET /health", stage: "$default",
+              time: "01/Jan/2026:00:00:00 +0000", timeEpoch: 1767225600000
+            },
+            isBase64Encoded: false
+          }' > event.json
+          INVOKE_ERR=$(mktemp)
+          if ! aws lambda invoke --function-name "$FUNCTION_NAME" --qualifier "$ALIAS" \
+            --cli-binary-format raw-in-base64-out --payload file://event.json \
+            --cli-read-timeout 60 response.json > /dev/null 2> "$INVOKE_ERR"; then
+            if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$INVOKE_ERR"; then
+              echo "::warning::${FUNCTION_NAME}:${ALIAS} is not provisioned yet, or the deploy role cannot invoke it yet. The smoke is skipped."
+              exit 0
+            fi
+            cat "$INVOKE_ERR" >&2
+            exit 1
+          fi
+          STATUS=$(jq -r '.statusCode // "missing"' response.json 2> /dev/null || echo unparseable)
+          if [ "$STATUS" != "200" ]; then
+            echo "${FUNCTION_NAME}:${ALIAS} answered GET /health with ${STATUS}, expected 200."
+            cat response.json
+            exit 1
+          fi
+          echo "${FUNCTION_NAME}:${ALIAS} answered GET /health with 200."

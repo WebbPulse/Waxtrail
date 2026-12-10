@@ -1,0 +1,116 @@
+locals {
+  event_writer_actions = [
+    "dynamodb:GetItem",
+    "dynamodb:PutItem",
+  ]
+
+  forbidden_event_actions = [
+    "dynamodb:*",
+    "dynamodb:BatchWriteItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:PartiQLDelete",
+    "dynamodb:PartiQLUpdate",
+    "dynamodb:UpdateItem",
+  ]
+
+  lambda_artifact_bucket_name = "webbpulse-lambda-artifacts-${data.aws_caller_identity.current.account_id}-${var.aws_region}"
+
+  api_runtime_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "MainTable"
+        Effect = "Allow"
+        Action = concat(local.event_writer_actions, [
+          "dynamodb:BatchGetItem",
+          "dynamodb:ConditionCheckItem",
+          "dynamodb:DescribeTable",
+          "dynamodb:Query",
+        ])
+        Resource = [
+          module.dynamodb.table_arns["main"],
+          "${module.dynamodb.table_arns["main"]}/index/*",
+        ]
+      },
+      {
+        Sid    = "ApiKeysTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["api-keys"]]
+      },
+      {
+        Sid    = "RateLimitsTable"
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
+        ]
+        Resource = [module.dynamodb.table_arns["rate-limits"]]
+      },
+    ]
+  })
+}
+
+module "api_lambda" {
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
+  version = "2.57.0"
+
+  name = local.prefix
+
+  code_delivery = "ci"
+
+  artifact = {
+    s3_bucket = local.lambda_artifact_bucket_name
+    s3_key    = var.bootstrap_artifact_s3_key
+  }
+
+  memory_size = 1024
+  timeout     = 15
+
+  environment_variables = {
+    ENVIRONMENT           = var.environment
+    SERVICE_NAME          = "waxtrail-api"
+    DYNAMODB_TABLE_PREFIX = local.prefix
+    TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
+  }
+
+  api_role = {
+    inline_policies = {
+      api-runtime = local.api_runtime_policy
+    }
+  }
+
+  log_retention_days    = 7
+  log_format            = "JSON"
+  application_log_level = "INFO"
+  system_log_level      = "INFO"
+
+  tracing_mode = "Active"
+
+  lambda_permission_statement_id = "AllowAPIGatewayInvokeLive-api"
+}
+
+resource "aws_iam_role_policy" "github_actions_api_lambda_deploy" {
+  name   = "lambda-api-deploy"
+  role   = module.github_actions_role.role_name
+  policy = module.api_lambda.deploy_policy_json
+}
+
+resource "terraform_data" "event_table_append_only" {
+  input = local.event_writer_actions
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for statement in jsondecode(local.api_runtime_policy).Statement :
+        length(setintersection(toset(flatten([statement.Action])), toset(local.forbidden_event_actions))) == 0
+        if statement.Sid == "MainTable"
+      ])
+      error_message = "The API role may not update or delete event items: only GetItem and PutItem write the main table."
+    }
+  }
+}

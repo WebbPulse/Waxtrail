@@ -1,0 +1,152 @@
+# CLAUDE.md
+
+Waxtrail: a hosted, multi-tenant, tamper-evident audit log API. A FastAPI
+Lambda behind an API Gateway HTTP API, with DynamoDB and S3, serverless only
+(no EC2, VPC or NAT). Standupless team AUDIT.
+
+## Commands
+
+### Backend (`backend/`)
+
+```bash
+uv sync --frozen
+docker compose up -d
+export DYNAMODB_ENDPOINT_URL=http://localhost:8001
+uv run python scripts/create_local_tables.py
+uv run uvicorn waxtrail.main:app --reload    # every route
+PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
+```
+
+`webbpulse` resolves from the CodeArtifact `codeartifact` uv index. Fetch the
+token inside the command that uses it, never in a separate `export` line, and
+never echo it:
+`UV_INDEX_CODEARTIFACT_USERNAME=aws UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token --profile WebbPulse-Artifacts/AgentToolkit --region us-west-2 --domain webbpulse --query authorizationToken --output text)" uv sync --locked`.
+
+### Infra (`infra/`)
+
+```bash
+terraform init -backend=false
+terraform fmt -check -recursive
+terraform validate
+```
+
+Regenerate `.terraform.lock.hcl` after a provider change with
+`terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_arm64 -platform=darwin_amd64`.
+
+## Standards
+
+- **Targeted tests.** `uv run pytest tests/test_x.py::test_name -o addopts=`
+  (the `pytest.ini` addopts add coverage). moto-backed, no AWS needed.
+- **Lint and format.** `uv run ruff check .`, `uv run ruff format --check .`,
+  `uv run pyright`. Ruff selects `ALL`; pyright runs at `standard`.
+- **Docstrings.** Python: Google style. Terraform: a `description` on every
+  variable and output.
+- **Hash pinning.** `uv.lock` and `infra/.terraform.lock.hcl` are committed and
+  installs are frozen. The Lambda zip is built from `uv export --frozen` into
+  `pip install --require-hashes` by WebbPulse-Artifacts `python-lambda-zip.yml`.
+  Images are pinned by `@sha256`, third-party actions by commit SHA, platform
+  modules by exact version; org workflows stay on `@v3`. The shared
+  `dependency-pins` job gates `all-checks-passed`.
+
+## Architecture
+
+- **Runtime**: one FastAPI app served by the zip function `waxtrail-<env>-api`
+  through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
+  Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
+  register in `waxtrail/wiring.py` (`webbpulse.composition`): `status` and
+  `events`
+- **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
+  failure), `POST /v1/events` (batch ingest: Bearer API key with
+  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB). API
+  Gateway uses explicit route keys and no `$default`
+- **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
+  `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
+  `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event
+  `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
+  idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
+  mark `D#<tenant>#<org>`/`D`.
+  `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
+  and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
+- **Append-only chain**: events are never updated or deleted; no role holds
+  `UpdateItem` on the main table, and the only `DeleteItem` is the checkpoint
+  role's, limited by `dynamodb:LeadingKeys` to `D#*` (`infra/tests`). Each
+  stream is one SHA-256 hash chain over the RFC 8785 form of the plaintext event
+  (`domains/events/chain.py`); the head is replaced by a conditional put on its
+  `seq` and `hash`, so concurrent writers serialise into one linear chain. Each
+  chunk's transaction also puts the stream's dirty mark (`dirty_shard`/
+  `dirty_since`, sparse KEYS_ONLY GSI `dirty`) and carries a ClientRequestToken
+  derived from the head seq and event ids. Reading an event recomputes its
+  flat index attributes from the hashed record and refuses a mismatch
+- **Encryption**: PLAT-241 pooled model. `waxtrail/keyring.py` is a local seam
+  until `webbpulse` ships PLAT-243: one KMS key per environment and one wrapped
+  KEK per tenant in `waxtrail-<env>-tenant-keys` (`<tenant>#KEK`/`0001`, 7-day
+  PITR, no backups), both from the platform `tenant-foundation` module. The
+  KEK is created lazily on first seal by the API; the checkpoint job seals with
+  `create=False` and cannot write the key store. Every seal and open reads the
+  KEK row consistently, so a shred stops every warm instance at once; the cache
+  only saves the KMS Decrypt. Context, payload, before, after, reason
+  and actor IP are sealed together in `sealed`; shredding a tenant deletes its
+  KEK rows
+- **Checkpoints**: `waxtrail-<env>-checkpoint` (`waxtrail.checkpoint_job`, same
+  zip) runs every 15 minutes from EventBridge Scheduler and writes each dirty
+  head, sealed, to `checkpoints/<tenant>/<org>/<seq>.json` in
+  `waxtrail-<env>-checkpoints-<account>`, an Object Lock bucket with
+  compliance-mode default retention (`checkpoint_retention_days`) whose policy
+  denies any `PutObject` without `If-None-Match`. Anchoring deletes the dirty
+  mark only if the head has not moved; a shredded tenant's marks are deleted.
+  Each run emits `CheckpointFailed`/`CheckpointMoved` as EMF (namespace
+  `Waxtrail`, only when non-zero) and `waxtrail-<env>-checkpoint-failures`
+  alarms on any failure
+- **Daily roots**: `waxtrail-<env>-daily-root` (`waxtrail.root_job`, same zip,
+  own role) runs at 00:30 UTC for the day that closed. It takes each stream's
+  latest checkpoint (listing after the one the previous manifest named), opens
+  it to check the body matches its key, and builds an RFC 9162 SHA-256 Merkle
+  tree (`waxtrail/merkle.py`) over `(tenant, org, seq, hash)` leaves in
+  `(tenant, org)` order. It writes `roots/<date>/manifest.json` then the
+  ECDSA P-256 KMS-signed `roots/<date>/root.json` (chained by
+  `previous_root_hash`) to the checkpoint bucket with `If-None-Match`. A
+  shredded tenant's leaves stay in as hashes alone. `prove`/`verify_proof` in
+  `root_job.py` build and check inclusion proofs
+- **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
+  `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
+  (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory
+  stand-in locally), `CHECKPOINT_BUCKET` (checkpoint and daily root functions only),
+  `ROOT_SIGNING_KEY_ID` (daily root function only)
+
+## Deployment
+
+Follows the global delivery pipeline. Repo-specific facts:
+
+- State lives on the WebbPulse Terraform control plane, workspaces
+  `Waxtrail-staging` and `Waxtrail-production`, working directory `infra/`,
+  declared in WebbPulse-Platform (PLAT-275). Each passes
+  `env/<environment>.tfvars`. `aws_account_id` is required and has no value
+  yet: the accounts are pending, and PLAT adds the ids to the tfvars once
+  WebbPulse-Organization records them. The plan fails if the run role resolves
+  to another account.
+- Terraform never ships application code: the API function is created from
+  `lambda/waxtrail-api/bootstrap.zip` in the account's
+  `webbpulse-lambda-artifacts-<account>-us-west-2` bucket, and CI publishes.
+- `deploy-backend.yml` fails, rather than skips, when the Environment lacks
+  `LAMBDA_ARTIFACT_BUCKET` or `AWS_DEPLOY_ROLE_ARN`. Otherwise it builds the
+  zip, publishes, moves `live` and smokes `GET /health`, then points the
+  checkpoint function at the same zip.
+- `terraform test` in `infra/` runs locally against mocks; CI only checks
+  formatting, because the module registry needs a token.
+- `all-checks-passed` uses the shared `all-needs-passed` action with
+  `required-when-changed`, so a backend or infra job skipped on a PR that
+  changed its area fails the gate. The backend job reads CodeArtifact through
+  the org `CODEARTIFACT_READ_ROLE_ARN` fallback until `CI_AWS_ROLE_ARN` is set.
+- The shared `Standards` job gates `all-checks-passed`; its exceptions live in
+  `.github/standards.toml`, each with a ticket and an expiry.
+- `e2e.yml` runs on completion of `Deploy Backend` through `workflow_run`.
+
+### Environment variables (`staging`, `production`)
+
+| Variable | From |
+|---|---|
+| `AWS_DEPLOY_ROLE_ARN` | output `github_actions_role_arn` |
+| `CI_AWS_ROLE_ARN` | output `github_actions_ci_role_arn` (also at repo scope for PR CI) |
+| `CODEARTIFACT_DOMAIN_OWNER` | `432410731887` |
+| `LAMBDA_ARTIFACT_BUCKET` | `webbpulse-lambda-artifacts-<account>-us-west-2` |
+| `E2E_API_BASE_URL` | output `api_url` |

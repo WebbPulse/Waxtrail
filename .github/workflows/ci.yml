@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, staging]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      infra: ${{ steps.filter.outputs.infra }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect changed paths
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - '.github/workflows/ci.yml'
+            infra:
+              - 'infra/**'
+              - '.github/workflows/ci.yml'
+
+  backend:
+    name: Backend
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/.github/.github/workflows/python-ci.yml@v3
+    with:
+      python-version: "3.13"
+      working-directory: backend
+      install-command: >-
+        uv lock --check &&
+        uv sync --locked &&
+        uv run --no-sync python -c "import importlib.metadata as m; print('webbpulse', m.version('webbpulse'))"
+      ruff-target: "waxtrail tests e2e scripts"
+      typecheck-command: pyright
+      security-commands: |
+        bandit -r waxtrail -ll
+        uv export --frozen --no-dev --no-emit-project --no-hashes --no-emit-package webbpulse -o /tmp/requirements-audit.txt && pip-audit --no-deps -r /tmp/requirements-audit.txt
+      coverage-source: waxtrail
+      pytest-args: ""
+      codeartifact-domain: webbpulse
+      aws-region: us-west-2
+    secrets:
+      role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+
+  infra-lint:
+    name: Terraform lint
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    uses: WebbPulse/.github/.github/workflows/terraform-lint.yml@v3
+    permissions:
+      contents: read
+    with:
+      working-directories: infra
+      terraform-version: "1.16.0"
+
+  infra-test:
+    name: Terraform test
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+
+      - name: Repoint private registry modules to the public module repository
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's{source(\s*)= "terraform\.webbpulse\.com/WebbPulse/platform-modules/aws//([^"]+)"\n\s*version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\n}{source$1= "git::https://github.com/WebbPulse/terraform-aws-platform-modules.git//$2?ref=v$3"\n}g' ./*.tf
+          if grep -n 'terraform\.webbpulse\.com' ./*.tf; then
+            echo "::error::a terraform.webbpulse.com module source was not repointed; pin it to an exact version"
+            exit 1
+          fi
+
+      - name: Initialise without a backend
+        working-directory: infra
+        run: terraform init -backend=false -input=false -lockfile=readonly
+
+      - name: Run terraform test
+        working-directory: infra
+        run: terraform test
+
+  workflow-lint:
+    name: Workflow lint
+    uses: WebbPulse/.github/.github/workflows/workflow-lint.yml@v3
+    permissions:
+      contents: read
+
+  dependency-pins:
+    name: Dependency pins
+    uses: WebbPulse/.github/.github/workflows/dependency-pins.yml@v3
+    permissions:
+      contents: read
+
+  standards:
+    name: Standards
+    uses: WebbPulse/.github/.github/workflows/standards.yml@v3
+    permissions:
+      contents: read
+
+  all-checks-passed:
+    name: all-checks-passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, backend, infra-lint, infra-test, workflow-lint, dependency-pins, standards]
+    if: always()
+    steps:
+      - name: Fail unless every upstream job passed, and every job whose area changed ran
+        uses: WebbPulse/.github/actions/all-needs-passed@v3
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          required-when-changed: |
+            backend: backend
+            infra-lint: infra
+            infra-test: infra
