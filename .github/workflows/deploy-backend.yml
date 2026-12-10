@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  zip-gate:
-    name: Resolve the zip build
+  target:
+    name: Check the deploy target
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
@@ -30,40 +30,35 @@ jobs:
       contents: read
     outputs:
       environment: ${{ steps.values.outputs.environment }}
-      enabled: ${{ steps.values.outputs.enabled }}
     steps:
-      - name: Resolve the environment values
+      - name: Fail unless the environment names a deploy target
         id: values
         env:
           ENVIRONMENT: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
-          IS_PRODUCTION: ${{ github.ref_name == 'main' }}
-          STAGING_ENABLED: ${{ vars.STAGING_DEPLOY_ENABLED }}
-          ARTIFACT_BUCKET: ${{ vars.LAMBDA_ARTIFACT_BUCKET }}
+          LAMBDA_ARTIFACT_BUCKET: ${{ vars.LAMBDA_ARTIFACT_BUCKET }}
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
         run: |
           set -euo pipefail
-          ENABLED=true
-          if [ "$IS_PRODUCTION" != "true" ] && [ "$STAGING_ENABLED" != "true" ]; then
-            echo "vars.STAGING_DEPLOY_ENABLED is not 'true', so this non production branch builds no zip."
-            ENABLED=false
+          MISSING=0
+          for NAME in LAMBDA_ARTIFACT_BUCKET AWS_DEPLOY_ROLE_ARN; do
+            if [ -z "${!NAME}" ]; then
+              echo "::error::vars.${NAME} is not set on the ${ENVIRONMENT} environment, so there is no deploy target."
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
           fi
-          if [ -z "$ARTIFACT_BUCKET" ]; then
-            echo "::notice::vars.LAMBDA_ARTIFACT_BUCKET is not set on ${ENVIRONMENT}, so no zip is built."
-            ENABLED=false
-          fi
-          {
-            echo "environment=${ENVIRONMENT}"
-            echo "enabled=${ENABLED}"
-          } >> "$GITHUB_OUTPUT"
+          echo "environment=${ENVIRONMENT}" >> "$GITHUB_OUTPUT"
 
   zip:
-    needs: zip-gate
-    if: needs.zip-gate.outputs.enabled == 'true'
+    needs: target
     permissions:
       contents: read
       id-token: write
     uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@84fd30388f224ceecf8317646ce03856b98f29c2
     with:
-      environment: ${{ needs.zip-gate.outputs.environment }}
+      environment: ${{ needs.target.outputs.environment }}
       artifact-name: waxtrail-api
       source-paths: |
         backend/waxtrail
@@ -72,15 +67,15 @@ jobs:
       import-target: waxtrail.lambda_api
       lockfile: backend/uv.lock
       seed-bootstrap-key: lambda/waxtrail-api/bootstrap.zip
+      require-bucket: true
       aws-region: us-west-2
 
   publish-zip:
     name: Publish the zip to the API function
-    needs: [zip-gate, zip]
-    if: needs.zip-gate.outputs.enabled == 'true'
+    needs: [target, zip]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: ${{ needs.zip-gate.outputs.environment }}
+    environment: ${{ needs.target.outputs.environment }}
     permissions:
       contents: read
       id-token: write
@@ -93,7 +88,7 @@ jobs:
 
       - name: Publish the zip and move the live alias
         env:
-          FUNCTION_NAME: waxtrail-${{ needs.zip-gate.outputs.environment }}-api
+          FUNCTION_NAME: waxtrail-${{ needs.target.outputs.environment }}-api
           ALIAS: live
           BUCKET: ${{ needs.zip.outputs.s3-bucket }}
           KEY: ${{ needs.zip.outputs.s3-key }}
@@ -130,7 +125,7 @@ jobs:
 
       - name: Publish the zip to the checkpoint function
         env:
-          FUNCTION_NAME: waxtrail-${{ needs.zip-gate.outputs.environment }}-checkpoint
+          FUNCTION_NAME: waxtrail-${{ needs.target.outputs.environment }}-checkpoint
           BUCKET: ${{ needs.zip.outputs.s3-bucket }}
           KEY: ${{ needs.zip.outputs.s3-key }}
           OBJECT_VERSION: ${{ needs.zip.outputs.s3-object-version }}
@@ -162,7 +157,7 @@ jobs:
 
       - name: Smoke the live alias with GET /health
         env:
-          FUNCTION_NAME: waxtrail-${{ needs.zip-gate.outputs.environment }}-api
+          FUNCTION_NAME: waxtrail-${{ needs.target.outputs.environment }}-api
           ALIAS: live
           SMOKE_USER_AGENT: waxtrail-deploy-smoke
         run: |

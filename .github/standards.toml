@@ -1,0 +1,17 @@
+[[allow]]
+rule = "floor"
+path = ".github/standards.toml"
+ticket = "AUDIT-30"
+expires = 2027-03-09
+
+[[allow]]
+rule = "floor"
+path = "backend/pyproject.toml"
+ticket = "AUDIT-30"
+expires = 2027-03-09
+
+[[allow]]
+rule = "floor"
+path = "backend/pyrightconfig.json"
+ticket = "AUDIT-30"
+expires = 2027-03-09

@@ -126,21 +126,24 @@ jobs:
     permissions:
       contents: read
 
+  standards:
+    name: Standards
+    uses: WebbPulse/.github/.github/workflows/standards.yml@v3
+    permissions:
+      contents: read
+
   all-checks-passed:
     name: all-checks-passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, backend, infra-lint, infra-test, workflow-lint, dependency-pins]
+    needs: [changes, backend, infra-lint, infra-test, workflow-lint, dependency-pins, standards]
     if: always()
     steps:
-      - name: Fail unless every upstream job succeeded or was skipped
-        env:
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          echo "$RESULTS"
-          if echo "$RESULTS" | grep -Eq '"result": *"(failure|cancelled)"'; then
-            echo "::error::at least one upstream job failed or was cancelled"
-            exit 1
-          fi
-          echo "Every upstream job succeeded or was skipped."
+      - name: Fail unless every upstream job passed, and every job whose area changed ran
+        uses: WebbPulse/.github/actions/all-needs-passed@v3
+        with:
+          needs-json: ${{ toJSON(needs) }}
+          required-when-changed: |
+            backend: backend
+            infra-lint: infra
+            infra-test: infra

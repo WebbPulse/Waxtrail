@@ -116,13 +116,18 @@ Follows the global delivery pipeline. Repo-specific facts:
 - Terraform never ships application code: the API function is created from
   `lambda/waxtrail-api/bootstrap.zip` in the account's
   `webbpulse-lambda-artifacts-<account>-us-west-2` bucket, and CI publishes.
-- `deploy-backend.yml` builds the zip when the Environment sets
-  `LAMBDA_ARTIFACT_BUCKET`, publishes, moves `live` and smokes `GET /health`,
-  then points the checkpoint function at the same zip.
+- `deploy-backend.yml` fails, rather than skips, when the Environment lacks
+  `LAMBDA_ARTIFACT_BUCKET` or `AWS_DEPLOY_ROLE_ARN`. Otherwise it builds the
+  zip, publishes, moves `live` and smokes `GET /health`, then points the
+  checkpoint function at the same zip.
 - `terraform test` in `infra/` runs locally against mocks; CI only checks
   formatting, because the module registry needs a token.
-- Until `CI_AWS_ROLE_ARN` is set, `ci.yml` skips the backend job and
-  `all-checks-passed` counts the skip as success.
+- `all-checks-passed` uses the shared `all-needs-passed` action with
+  `required-when-changed`, so a backend or infra job skipped on a PR that
+  changed its area fails the gate. The backend job reads CodeArtifact through
+  the org `CODEARTIFACT_READ_ROLE_ARN` fallback until `CI_AWS_ROLE_ARN` is set.
+- The shared `Standards` job gates `all-checks-passed`; its exceptions live in
+  `.github/standards.toml`, each with a ticket and an expiry.
 - `e2e.yml` runs on completion of `Deploy Backend` through `workflow_run`.
 
 ### Environment variables (`staging`, `production`)
@@ -134,4 +139,3 @@ Follows the global delivery pipeline. Repo-specific facts:
 | `CODEARTIFACT_DOMAIN_OWNER` | `432410731887` |
 | `LAMBDA_ARTIFACT_BUCKET` | `webbpulse-lambda-artifacts-<account>-us-west-2` |
 | `E2E_API_BASE_URL` | output `api_url` |
-| `STAGING_DEPLOY_ENABLED` | `true` on staging |
