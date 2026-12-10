@@ -12,7 +12,15 @@ from botocore.exceptions import ClientError
 from webbpulse.dynamodb import Repository
 
 from waxtrail import checkpoint_job
-from waxtrail.checkpoint_job import Checkpointer, CheckpointRun, checkpoint_key, emit_metrics, handler
+from waxtrail.checkpoint_job import (
+    Checkpointer,
+    CheckpointRun,
+    checkpoint_key,
+    emit_metrics,
+    handler,
+    parse_checkpoint_key,
+    stream_prefix,
+)
 from waxtrail.db import DIRTY_SHARD, KEYS_TABLE, TABLE
 from waxtrail.domains.events.store import StreamHead, read_head
 from waxtrail.keyring import KEK_VERSION, get_keyring, kek_pk
@@ -330,3 +338,34 @@ def test_clearing_a_mark_never_writes_the_head(client: TestClient, s3: S3Client)
     Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
 
     assert events().get({"PK": "S#t_a#ws_1", "SK": "HEAD"}, consistent=True) == before
+
+
+@pytest.mark.parametrize(
+    ("tenant_id", "organization_id"), [("t_a", "ws_1"), ("t/a", "ws 1"), ("t_a", "ws_1/00000000000000000001")]
+)
+def test_checkpoint_keys_parse_back_to_their_stream_and_head(tenant_id: str, organization_id: str) -> None:
+    """Every key the job writes reads back as the stream and head it names, under the stream's prefix."""
+    head = StreamHead(seq=42, hash="c" * 64)
+    key = checkpoint_key(tenant_id, organization_id, head)
+
+    ref = parse_checkpoint_key(key)
+
+    assert (ref.tenant_id, ref.organization_id, ref.head) == (tenant_id, organization_id, head)
+    assert key.startswith(stream_prefix(tenant_id, organization_id))
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "roots/2026-12-09/root.json",
+        "checkpoints/t_a/ws_1/manifest.json",
+        "checkpoints/t_a/ws_1/42-" + "c" * 64 + ".json",
+        "checkpoints/t_a/ws_1/00000000000000000042-" + "c" * 63 + ".json",
+        "checkpoints/t_a/ws_1/extra/00000000000000000042-" + "c" * 64 + ".json",
+        "checkpoints/t/a/ws_1/00000000000000000042-" + "c" * 64 + ".json",
+    ],
+)
+def test_anything_but_a_checkpoint_key_is_refused(key: str) -> None:
+    """A key the job would not have written does not parse."""
+    with pytest.raises(ValueError, match="not a checkpoint key"):
+        parse_checkpoint_key(key)
