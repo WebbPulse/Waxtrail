@@ -17,10 +17,10 @@ uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
 ```
 
-`webbpulse` resolves from the CodeArtifact `codeartifact` uv index; export
-`UV_INDEX_CODEARTIFACT_USERNAME=aws` and a token in
-`UV_INDEX_CODEARTIFACT_PASSWORD`, straight from the CLI without echoing it:
-`export UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token --profile WebbPulse-Artifacts/AgentToolkit --region us-west-2 --domain webbpulse --query authorizationToken --output text)"`.
+`webbpulse` resolves from the CodeArtifact `codeartifact` uv index. Fetch the
+token inside the command that uses it, never in a separate `export` line, and
+never echo it:
+`UV_INDEX_CODEARTIFACT_USERNAME=aws UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token --profile WebbPulse-Artifacts/AgentToolkit --region us-west-2 --domain webbpulse --query authorizationToken --output text)" uv sync --locked`.
 
 ### Infra (`infra/`)
 
