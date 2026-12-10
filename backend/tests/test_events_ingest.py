@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 from webbpulse.dynamodb import Repository, TransactionCanceled
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint, revoke
 
@@ -645,3 +645,50 @@ def test_a_paired_surrogate_escape_is_ordinary_text(client: TestClient, table: T
 
     assert response.json()["results"][0]["status"] == "created"
     assert opened(stream_items(table, "t_a")[0])["reason"] == "ok \U0001f600"
+
+
+class LostResponseRepository(Repository):
+    """A repository whose first transaction commits but answers as if it failed."""
+
+    def __init__(self, failure: Exception) -> None:
+        """Bind to the main table with the error the lost response surfaces as.
+
+        Args:
+            failure: Raised once, after the first transaction commits.
+        """
+        super().__init__(TABLE, prefix=get_settings().dynamodb_table_prefix)
+        self.failure: Exception | None = failure
+
+    def transact_write(self, actions: Sequence[Mapping[str, Any]], *, client_request_token: str | None = None) -> None:
+        """Run the transaction, then raise the pending failure once.
+
+        Args:
+            actions: The transaction's actions.
+            client_request_token: The idempotency token.
+
+        Raises:
+            Exception: The lost response, on the first call.
+        """
+        super().transact_write(actions, client_request_token=client_request_token)
+        failure, self.failure = self.failure, None
+        if failure is not None:
+            raise failure
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [client_error("InternalServerError"), client_error("ThrottlingException"), ReadTimeoutError(endpoint_url="x")],
+)
+def test_a_commit_whose_response_is_lost_is_not_written_twice(table: Table, failure: Exception) -> None:
+    """A transaction that landed before its error is reported created once, never appended again."""
+    pauses: list[float] = []
+    store = EventStore(LostResponseRepository(failure), get_keyring(), sleep=pauses.append)
+
+    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+
+    assert [(result.status, result.seq) for result in results.values()] == [("created", 1), ("created", 2)]
+    items = stream_items(table, "t_a")
+    assert [item["id"] for item in items] == [results[0].id, results[1].id]
+    assert [item["hash"] for item in items] == [results[0].hash, results[1].hash]
+    assert read_head(repository(get_settings()), "t_a", "ws_1").seq == 2
+    assert pauses == []

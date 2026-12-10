@@ -428,38 +428,90 @@ class EventStore:
         lost_races = 0
         while remaining:
             head = read_head(self._repo, tenant_id, organization_id)
-            actions, roles, hashes = self._actions(tenant_id, organization_id, remaining, head, received_at)
-            try:
-                self._repo.transact_write(actions)
-            except TransactionCanceled as cancelled:
-                duplicates = (
-                    self._duplicates(tenant_id, organization_id, cancelled.reasons, roles)
-                    if cancelled.conditional_check_failed
-                    else {}
-                )
-                if duplicates:
-                    results.update(duplicates)
-                    remaining = [item for item in remaining if item.index not in duplicates]
-                    continue
-                if not _contended(cancelled):
-                    raise
-            except ClientError as error:
-                if _error_code(error) not in CONTENDED_ERRORS:
-                    raise
-            else:
-                results.update(
-                    {
-                        item.index: WriteResult("created", item.id, head.seq + offset, hashes[offset - 1])
-                        for offset, item in enumerate(remaining, 1)
-                    }
-                )
-                return results
-            lost_races += 1
-            if lost_races >= MAX_HEAD_ATTEMPTS:
-                results.update({item.index: BUSY for item in remaining})
-                return results
-            self._sleep(_jitter(lost_races))
+            outcome = self._attempt(tenant_id, organization_id, remaining, head, received_at)
+            if outcome is None:
+                lost_races += 1
+                if lost_races >= MAX_HEAD_ATTEMPTS:
+                    results.update({item.index: BUSY for item in remaining})
+                    return results
+                self._sleep(_jitter(lost_races))
+                continue
+            results.update(outcome)
+            remaining = [item for item in remaining if item.index not in outcome]
         return results
+
+    def _attempt(
+        self,
+        tenant_id: str,
+        organization_id: str,
+        remaining: Sequence[_Pending],
+        head: StreamHead,
+        received_at: datetime,
+    ) -> dict[int, WriteResult] | None:
+        """Try to write the remaining events onto `head` in one transaction.
+
+        Args:
+            tenant_id: The tenant.
+            organization_id: The organization.
+            remaining: The events still to write, in order.
+            head: The head to chain them onto.
+            received_at: When the batch arrived.
+
+        Returns:
+            Every event created, or the duplicates found, by request index; None when another
+            writer moved the head first.
+
+        Raises:
+            TransactionCanceled: When the transaction failed for a reason other than contention.
+            ClientError: When DynamoDB refused the write outright.
+            BotoCoreError: When the response was lost and the chunk did not land.
+        """
+        actions, roles, hashes = self._actions(tenant_id, organization_id, remaining, head, received_at)
+        try:
+            self._repo.transact_write(actions)
+        except TransactionCanceled as cancelled:
+            duplicates = (
+                self._duplicates(tenant_id, organization_id, cancelled.reasons, roles)
+                if cancelled.conditional_check_failed
+                else {}
+            )
+            if duplicates:
+                return duplicates
+            if not _contended(cancelled):
+                raise
+            return None
+        except ClientError as error:
+            if _error_code(error) not in CONTENDED_ERRORS:
+                raise
+            return (
+                _created(remaining, head, hashes)
+                if self._committed(tenant_id, organization_id, head, remaining[0])
+                else None
+            )
+        except BotoCoreError:
+            if not self._committed(tenant_id, organization_id, head, remaining[0]):
+                raise
+        return _created(remaining, head, hashes)
+
+    def _committed(self, tenant_id: str, organization_id: str, head: StreamHead, first: _Pending) -> bool:
+        """Tell whether a transaction whose response was lost committed after all.
+
+        The chunk's first event would sit right after the head it was chained onto, under
+        the id it keeps across retries, so finding it there means the whole chunk landed.
+
+        Args:
+            tenant_id: The tenant.
+            organization_id: The organization.
+            head: The head the transaction was built on.
+            first: The chunk's first event.
+
+        Returns:
+            True when the event after `head` is `first`.
+        """
+        stored = self._repo.get(
+            {"PK": stream_pk(tenant_id, organization_id), "SK": event_sk(head.seq + 1)}, consistent=True
+        )
+        return stored is not None and stored.get("id") == first.id
 
     def _duplicates(
         self,
@@ -559,6 +611,23 @@ class EventStore:
         )
         roles.append(None)
         return actions, roles, hashes
+
+
+def _created(chunk: Sequence[_Pending], head: StreamHead, hashes: Sequence[str]) -> dict[int, WriteResult]:
+    """Report a committed chunk's events as created, in order after `head`.
+
+    Args:
+        chunk: The events the transaction wrote.
+        head: The head it was chained onto.
+        hashes: Each event's hash, in chunk order.
+
+    Returns:
+        A `created` result per event, by request index.
+    """
+    return {
+        item.index: WriteResult("created", item.id, head.seq + offset, hashes[offset - 1])
+        for offset, item in enumerate(chunk, 1)
+    }
 
 
 def read_head(repository: Repository, tenant_id: str, organization_id: str) -> StreamHead:
