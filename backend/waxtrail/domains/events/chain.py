@@ -10,7 +10,7 @@ the schema never changes the hash of an event that does not carry it.
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol
 
 import rfc8785
 
@@ -46,6 +46,20 @@ HASHED_FIELDS: Final = (
     "reason",
 )
 """The plaintext fields an event's hash covers, in no particular order; JCS sorts them."""
+
+
+class ChainEnd(Protocol):
+    """Where a chain is expected to end, such as a stream head or a checkpoint."""
+
+    @property
+    def seq(self) -> int:
+        """The last sequence."""
+        ...
+
+    @property
+    def hash(self) -> str:
+        """The last event's hash."""
+        ...
 
 
 class BrokenChainError(ValueError):
@@ -104,30 +118,41 @@ def link(prev_hash: str, record: Mapping[str, JsonValue]) -> str:
     return hashlib.sha256(previous + canonical(record)).hexdigest()
 
 
-def verify(records: Iterable[Mapping[str, JsonValue]], *, start_hash: str = GENESIS_HASH) -> str:
+def verify(
+    records: Iterable[Mapping[str, JsonValue]],
+    *,
+    start_seq: int = 1,
+    start_hash: str = GENESIS_HASH,
+    expected_head: ChainEnd | None = None,
+) -> str:
     """Check that plaintext events, in sequence order, form one unbroken chain.
 
     Each record carries its stored `seq`, `prev_hash` and `hash` alongside its hashed
-    fields. Sequences must be contiguous, each `prev_hash` must be the hash before it, and
-    each `hash` must be what `link` computes.
+    fields. The first record must be `start_seq`, sequences must be contiguous, each
+    `prev_hash` must be the hash before it, and each `hash` must be what `link` computes.
+    With `expected_head`, the chain must also end exactly there, so a truncated or
+    extended stream does not verify.
 
     Args:
         records: The stream's events in ascending sequence order.
+        start_seq: The sequence of the first record; 1 from the start.
         start_hash: The hash the first record links to; `GENESIS_HASH` from the start.
+        expected_head: Where the chain must end, such as the stream head or a checkpoint.
 
     Returns:
         The last record's hash, or `start_hash` when there are none.
 
     Raises:
-        BrokenChainError: At the first record that does not link.
+        BrokenChainError: At the first record that does not link, or at the end when the
+            chain does not reach `expected_head`.
     """
     expected_prev = start_hash
-    expected_seq: int | None = None
+    expected_seq = start_seq
     for record in records:
         seq = record.get("seq")
         if not isinstance(seq, int):
             raise BrokenChainError(-1, "record has no integer seq")
-        if expected_seq is not None and seq != expected_seq:
+        if seq != expected_seq:
             raise BrokenChainError(seq, f"expected seq {expected_seq}")
         if record.get("prev_hash") != expected_prev:
             raise BrokenChainError(seq, "prev_hash is not the previous hash")
@@ -136,4 +161,6 @@ def verify(records: Iterable[Mapping[str, JsonValue]], *, start_hash: str = GENE
             raise BrokenChainError(seq, "hash does not match the record")
         expected_prev = computed
         expected_seq = seq + 1
+    if expected_head is not None and (expected_head.seq, expected_head.hash) != (expected_seq - 1, expected_prev):
+        raise BrokenChainError(expected_seq - 1, f"chain does not end at the expected head seq {expected_head.seq}")
     return expected_prev

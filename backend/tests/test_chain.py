@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
@@ -107,3 +108,35 @@ def test_verify_reports_the_first_record_that_does_not_link(
         verify(records)
 
     assert broken.value.seq == broken_at
+
+
+def test_verify_starts_at_the_given_sequence() -> None:
+    """A suffix verifies from its own start, and a chain that skips its first event does not."""
+    records = chained([{"seq": seq, "id": f"evt_{seq}"} for seq in range(1, 5)])
+    first_hash = str(records[0]["hash"])
+
+    assert verify(records[1:], start_seq=2, start_hash=first_hash) == records[-1]["hash"]
+    with pytest.raises(BrokenChainError) as broken:
+        verify(records[1:], start_hash=first_hash)
+    assert broken.value.seq == 2
+
+
+@dataclass(frozen=True)
+class Head:
+    """A chain end to verify against."""
+
+    seq: int
+    hash: str
+
+
+def test_verify_refuses_a_chain_that_stops_short_of_the_expected_head() -> None:
+    """Dropping the newest events leaves an unbroken chain, which only the expected head exposes."""
+    records = chained([{"seq": seq, "id": f"evt_{seq}"} for seq in range(1, 5)])
+    head = Head(seq=4, hash=str(records[-1]["hash"]))
+
+    assert verify(records, expected_head=head) == head.hash
+    assert verify(records[:-1]) == records[-2]["hash"]
+    with pytest.raises(BrokenChainError, match="expected head"):
+        verify(records[:-1], expected_head=head)
+    with pytest.raises(BrokenChainError, match="expected head"):
+        verify([], expected_head=head)
