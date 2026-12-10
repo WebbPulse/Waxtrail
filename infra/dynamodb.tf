@@ -11,6 +11,8 @@ module "dynamodb" {
         { name = "SK", type = "S" },
         { name = "correlation_pk", type = "S" },
         { name = "correlation_sk", type = "S" },
+        { name = "dirty_shard", type = "S" },
+        { name = "dirty_since", type = "S" },
       ]
       hash_key      = "PK"
       range_key     = "SK"
@@ -34,6 +36,12 @@ module "dynamodb" {
             "dry_run",
             "environment",
           ]
+        },
+        {
+          name            = "dirty"
+          hash_key        = "dirty_shard"
+          range_key       = "dirty_since"
+          projection_type = "KEYS_ONLY"
         },
       ]
     }
