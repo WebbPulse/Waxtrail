@@ -25,7 +25,7 @@ variable "aws_account_id" {
   }
 }
 
-variable "staging_profile" {
+variable "staging_profile" { # tflint-ignore: terraform_unused_declarations
   description = "How much of the stack this environment provisions. 'none' switches the environment off."
   type        = string
   default     = "full"
@@ -52,7 +52,7 @@ variable "bootstrap_artifact_s3_key" {
   }
 }
 
-variable "domain_name" {
+variable "domain_name" { # tflint-ignore: terraform_unused_declarations
   description = "Registered apex domain. Production will own its hosted zone and staging will serve staging.<domain_name> from a delegated child zone; no DNS is managed yet."
   type        = string
   default     = "waxtrail.com"

@@ -65,12 +65,23 @@ jobs:
       role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
 
-  infra:
-    name: Terraform format
+  infra-lint:
+    name: Terraform lint
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    uses: WebbPulse/.github/.github/workflows/terraform-lint.yml@v3
+    permissions:
+      contents: read
+    with:
+      working-directories: infra
+      terraform-version: "1.16.0"
+
+  infra-test:
+    name: Terraform test
     needs: changes
     if: needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -85,8 +96,23 @@ jobs:
           terraform_version: 1.16.0
           terraform_wrapper: false
 
-      - name: Check formatting
-        run: terraform fmt -check -recursive -diff infra
+      - name: Repoint private registry modules to the public module repository
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's{source(\s*)= "terraform\.webbpulse\.com/WebbPulse/platform-modules/aws//([^"]+)"\n\s*version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\n}{source$1= "git::https://github.com/WebbPulse/terraform-aws-platform-modules.git//$2?ref=v$3"\n}g' ./*.tf
+          if grep -n 'terraform\.webbpulse\.com' ./*.tf; then
+            echo "::error::a terraform.webbpulse.com module source was not repointed; pin it to an exact version"
+            exit 1
+          fi
+
+      - name: Initialise without a backend
+        working-directory: infra
+        run: terraform init -backend=false -input=false -lockfile=readonly
+
+      - name: Run terraform test
+        working-directory: infra
+        run: terraform test
 
   workflow-lint:
     name: Workflow lint
@@ -104,7 +130,7 @@ jobs:
     name: all-checks-passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, backend, infra, workflow-lint, dependency-pins]
+    needs: [changes, backend, infra-lint, infra-test, workflow-lint, dependency-pins]
     if: always()
     steps:
       - name: Fail unless every upstream job succeeded or was skipped
