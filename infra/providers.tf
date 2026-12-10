@@ -5,3 +5,7 @@ provider "aws" {
     tags = local.common_tags
   }
 }
+
+provider "stripe" {
+  api_key = var.stripe_api_key
+}
