@@ -71,6 +71,12 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${aws_s3_bucket.checkpoints.arn}/checkpoints/*"]
       },
+      {
+        Sid      = "DailyRootsRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.checkpoints.arn}/roots/*"]
+      },
     ]
   })
 }
