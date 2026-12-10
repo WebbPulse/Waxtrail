@@ -40,7 +40,7 @@ jobs:
   backend:
     name: Backend
     needs: changes
-    if: needs.changes.outputs.backend == 'true' && vars.CI_AWS_ROLE_ARN != ''
+    if: needs.changes.outputs.backend == 'true'
     permissions:
       contents: read
       id-token: write
