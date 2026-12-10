@@ -174,7 +174,7 @@ def test_the_handler_runs_against_the_configured_bucket(
     monkeypatch.setenv("CHECKPOINT_BUCKET", BUCKET)
     reset_settings_cache()
 
-    assert handler({}, None) == {"anchored": 1, "moved": 0}
+    assert handler({}, None) == {"anchored": 1, "moved": 0, "failed": 0}
     assert s3.list_objects_v2(Bucket=BUCKET)["KeyCount"] == 1
 
 
@@ -213,3 +213,21 @@ def test_an_existing_checkpoint_is_never_overwritten(client: TestClient, s3: S3C
     assert s3.get_object(Bucket=BUCKET, Key=key)["Body"].read() == b"first"
     assert len(s3.list_object_versions(Bucket=BUCKET, Prefix=key).get("Versions", [])) == 1
     assert DIRTY_SHARD not in head("t_a")
+
+
+def test_one_failing_stream_does_not_stop_the_others(
+    client: TestClient, s3: S3Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A shredded tenant's stream fails and stays dirty; every other stream is still anchored."""
+    post(client, bearer("t_a"), [make_event()])
+    post(client, bearer("t_b"), [make_event()])
+    post(client, bearer("t_c"), [make_event()])
+    get_keyring().shred("t_b")
+
+    run = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
+
+    assert (run.anchored, run.moved, run.failed) == (2, 0, 1)
+    assert DIRTY_SHARD not in head("t_a")
+    assert DIRTY_SHARD in head("t_b")
+    assert DIRTY_SHARD not in head("t_c")
+    assert "S#t_b#ws_1" in caplog.text

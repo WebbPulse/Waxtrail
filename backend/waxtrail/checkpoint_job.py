@@ -12,11 +12,14 @@ index shard by shard and, for each stream head that moved since its last checkpo
 4. clears the head's dirty mark with a put conditioned on the head not having moved.
 
 A head that moved again in between keeps its dirty mark and is anchored on the next run.
+A stream that fails, such as a shredded tenant or a throttled write, is logged and keeps
+its dirty mark; the run goes on with every other stream and reports how many failed.
 Nothing runs, and nothing is billed, while no stream moves.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
@@ -44,6 +47,8 @@ if TYPE_CHECKING:
 CHECKPOINT_SCHEMA_VERSION: Final = 1
 """The version of the checkpoint body's shape."""
 
+_LOG: Final = logging.getLogger(__name__)
+
 MAX_HEADS_PER_SHARD: Final = 500
 """The most heads one run anchors from one shard; the rest wait for the next run."""
 
@@ -55,10 +60,12 @@ class CheckpointRun:
     Attributes:
         anchored: Heads checkpointed and marked clean.
         moved: Heads checkpointed that moved again before they could be marked clean.
+        failed: Heads that could not be checkpointed, left dirty for the next run.
     """
 
     anchored: int = 0
     moved: int = 0
+    failed: int = 0
 
 
 ALREADY_WRITTEN: Final = "PreconditionFailed"
@@ -139,11 +146,14 @@ class Checkpointer:
     def run(self) -> CheckpointRun:
         """Anchor every dirty stream head once.
 
+        One stream's failure never stops the others: it is logged and counted.
+
         Returns:
-            How many heads were anchored, and how many moved again meanwhile.
+            How many heads were anchored, moved again meanwhile, or failed.
         """
         anchored = 0
         moved = 0
+        failed = 0
         for shard in range(DIRTY_SHARDS):
             keys = list(
                 self._events.iter_query(
@@ -151,14 +161,30 @@ class Checkpointer:
                 )
             )
             for key in keys:
-                item = self._events.get({"PK": key["PK"], "SK": HEAD_SK}, consistent=True)
-                if item is None or DIRTY_SHARD not in item:
+                try:
+                    outcome = self._checkpoint(str(key["PK"]))
+                except Exception:  # noqa: BLE001
+                    _LOG.exception("Checkpoint failed for stream %s; it stays dirty for the next run.", key["PK"])
+                    failed += 1
                     continue
-                if self._anchor(item):
-                    anchored += 1
-                else:
-                    moved += 1
-        return CheckpointRun(anchored=anchored, moved=moved)
+                anchored += outcome is True
+                moved += outcome is False
+        return CheckpointRun(anchored=anchored, moved=moved, failed=failed)
+
+    def _checkpoint(self, stream: str) -> bool | None:
+        """Checkpoint one stream whose head the dirty index lists.
+
+        Args:
+            stream: The stream's partition key.
+
+        Returns:
+            True when anchored and marked clean, False when it moved again first, None when
+            it was no longer dirty.
+        """
+        item = self._events.get({"PK": stream, "SK": HEAD_SK}, consistent=True)
+        if item is None or DIRTY_SHARD not in item:
+            return None
+        return self._anchor(item)
 
     def _anchor(self, item: Mapping[str, object]) -> bool:
         """Write one head's checkpoint, then mark the head clean if it has not moved.
@@ -218,4 +244,4 @@ def handler(event: Mapping[str, object], context: object) -> dict[str, int]:
         boto3.client("s3", region_name=settings.aws_region),
         bucket=settings.checkpoint_bucket,
     ).run()
-    return {"anchored": run.anchored, "moved": run.moved}
+    return {"anchored": run.anchored, "moved": run.moved, "failed": run.failed}
