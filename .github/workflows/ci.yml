@@ -96,6 +96,16 @@ jobs:
           terraform_version: 1.16.0
           terraform_wrapper: false
 
+      - name: Repoint private registry modules to the public module repository
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          perl -0pi -e 's{source(\s*)= "terraform\.webbpulse\.com/WebbPulse/platform-modules/aws//([^"]+)"\n\s*version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\n}{source$1= "git::https://github.com/WebbPulse/terraform-aws-platform-modules.git//$2?ref=v$3"\n}g' ./*.tf
+          if grep -n 'terraform\.webbpulse\.com' ./*.tf; then
+            echo "::error::a terraform.webbpulse.com module source was not repointed; pin it to an exact version"
+            exit 1
+          fi
+
       - name: Initialise without a backend
         working-directory: infra
         run: terraform init -backend=false -input=false -lockfile=readonly
