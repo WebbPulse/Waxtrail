@@ -1,0 +1,97 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+variables {
+  environment               = "staging"
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "api_role_only_reads_checkpoints" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([
+      for statement in jsondecode(local.api_runtime_policy).Statement : [
+        for action in flatten([statement.Action]) : contains(["s3:GetObject", "s3:ListBucket"], action)
+      ] if anytrue([for action in flatten([statement.Action]) : startswith(action, "s3:")])
+    ]))
+    error_message = "The API role may only list and read checkpoints: it may never write, overwrite or delete one."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.api_runtime_policy).Statement :
+      alltrue([for resource in flatten([statement.Resource]) : resource == "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012/checkpoints/*"])
+      if contains(flatten([statement.Action]), "s3:GetObject")
+    ])
+    error_message = "The API role may read only objects under the checkpoints/ prefix."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.api_runtime_policy).Statement :
+      try(statement.Condition.StringLike["s3:prefix"], []) == ["checkpoints/*"]
+      if contains(flatten([statement.Action]), "s3:ListBucket")
+    ])
+    error_message = "The API role may list only the checkpoints/ prefix."
+  }
+}
