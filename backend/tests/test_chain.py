@@ -140,3 +140,30 @@ def test_verify_refuses_a_chain_that_stops_short_of_the_expected_head() -> None:
         verify(records[:-1], expected_head=head)
     with pytest.raises(BrokenChainError, match="expected head"):
         verify([], expected_head=head)
+
+
+def test_a_broken_link_names_the_hash_expected_and_the_hash_found() -> None:
+    """Each kind of break carries the two hashes that disagree, so a report can show them."""
+    records = chained([{"seq": seq, "id": f"evt_{seq}"} for seq in range(1, 4)])
+    computed = str(records[1]["hash"])
+    records[1]["hash"] = "0" * 64
+
+    with pytest.raises(BrokenChainError) as edited:
+        verify(records)
+    assert (edited.value.seq, edited.value.expected_hash, edited.value.actual_hash) == (2, computed, "0" * 64)
+
+    relinked = chained([{"seq": seq, "id": f"evt_{seq}"} for seq in range(1, 4)])
+    relinked[2]["prev_hash"] = GENESIS_HASH
+    with pytest.raises(BrokenChainError) as broken:
+        verify(relinked)
+    assert (broken.value.seq, broken.value.expected_hash, broken.value.actual_hash) == (
+        3,
+        relinked[1]["hash"],
+        GENESIS_HASH,
+    )
+
+    short = chained([{"seq": seq, "id": f"evt_{seq}"} for seq in range(1, 4)])
+    head = Head(seq=3, hash=str(short[-1]["hash"]))
+    with pytest.raises(BrokenChainError) as truncated:
+        verify(short[:-1], expected_head=head)
+    assert (truncated.value.expected_hash, truncated.value.actual_hash) == (head.hash, short[1]["hash"])

@@ -405,6 +405,41 @@ class TenantKeyring:
         provider = LocalKeyProvider(kek, key_id=kek_key_id(org_id, version))
         return open_(provider, org_id, envelope, aad=_aad(purpose, bindings))
 
+    def opener(self, org_id: str, *, purpose: str) -> Callable[[str, Mapping[str, str]], bytes]:
+        """Check once that a tenant's KEK is live and return a function that opens its values.
+
+        For a reader that opens many values in one request, such as a page of events, so the
+        KEK row is read once rather than once per value. Never creates a KEK.
+
+        Args:
+            org_id: The tenant the caller acts for, never read from the stored values.
+            purpose: The purpose the values were sealed with.
+
+        Returns:
+            A function taking an envelope string and its bindings and returning the plaintext,
+            which raises `EnvelopeOpenFailed` or `InvalidEnvelope` like `decrypt`.
+
+        Raises:
+            TenantShreddedError: When the tenant was shredded.
+            KekUnavailableError: When the tenant has no KEK.
+        """
+        version, kek = self._kek(org_id, create=False)
+        provider = LocalKeyProvider(kek, key_id=kek_key_id(org_id, version))
+
+        def open_one(sealed: str, bindings: Mapping[str, str]) -> bytes:
+            """Open one value sealed for the tenant.
+
+            Args:
+                sealed: The envelope string.
+                bindings: The bindings it was sealed with.
+
+            Returns:
+                The plaintext.
+            """
+            return open_(provider, org_id, Envelope.from_attribute(sealed), aad=_aad(purpose, bindings))
+
+        return open_one
+
     def seal_object(self, org_id: str, body: bytes, *, object_key: str, create: bool = True) -> bytes:
         """Seal an object body for a tenant, bound to the key it is stored under.
 

@@ -21,6 +21,9 @@ from waxtrail.settings import get_settings
 WRITE_SCOPE: Final = "events:write"
 """The scope a key needs to ingest events."""
 
+READ_SCOPE: Final = "events:read"
+"""The scope a key needs to read or verify events."""
+
 _bearer = HTTPBearer(auto_error=False, description="A Waxtrail API key.")
 
 
@@ -88,4 +91,21 @@ def require_write(principal: Annotated[Principal, Depends(authenticate)]) -> Pri
     """
     if WRITE_SCOPE not in principal.scopes:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=forbidden("write", "events"))
+    return principal
+
+
+def require_read(principal: Annotated[Principal, Depends(authenticate)]) -> Principal:
+    """Require the `events:read` scope.
+
+    Args:
+        principal: The authenticated caller.
+
+    Returns:
+        The same principal.
+
+    Raises:
+        HTTPException: 403 when the key lacks `events:read`.
+    """
+    if READ_SCOPE not in principal.scopes:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=forbidden("read", "events"))
     return principal

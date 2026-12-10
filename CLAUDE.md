@@ -58,12 +58,15 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
   `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
-  `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
+  `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  tenant only, at most 500 events per call with `next_from_seq`; also
+  `python -m waxtrail.cli verify`), `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
   `POST /v1/api-keys/{key_id}/rotate` (the shared
   `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
   the caller's own tenant only, each change appended to the tenant's
   `waxtrail` stream before it is made). API Gateway uses explicit route keys
-  and no `$default`
+  (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
+  `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
   `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
   `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event
