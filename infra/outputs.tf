@@ -52,3 +52,13 @@ output "tenant_key_arn" {
   description = "The environment's pooled KMS key that wraps every tenant KEK"
   value       = module.tenant_foundation.pooled_key_arn
 }
+
+output "daily_root_function_name" {
+  description = "Name of the daily root Lambda function, used by the deploy workflow to publish code"
+  value       = module.daily_root_lambda.function_name
+}
+
+output "root_signing_key_arn" {
+  description = "Asymmetric KMS key that signs each daily Merkle root; its public key verifies root.json"
+  value       = aws_kms_key.root_signing.arn
+}

@@ -97,10 +97,21 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   Each run emits `CheckpointFailed`/`CheckpointMoved` as EMF (namespace
   `Waxtrail`, only when non-zero) and `waxtrail-<env>-checkpoint-failures`
   alarms on any failure
+- **Daily roots**: `waxtrail-<env>-daily-root` (`waxtrail.root_job`, same zip,
+  own role) runs at 00:30 UTC for the day that closed. It takes each stream's
+  latest checkpoint (listing after the one the previous manifest named), opens
+  it to check the body matches its key, and builds an RFC 9162 SHA-256 Merkle
+  tree (`waxtrail/merkle.py`) over `(tenant, org, seq, hash)` leaves in
+  `(tenant, org)` order. It writes `roots/<date>/manifest.json` then the
+  ECDSA P-256 KMS-signed `roots/<date>/root.json` (chained by
+  `previous_root_hash`) to the checkpoint bucket with `If-None-Match`. A
+  shredded tenant's leaves stay in as hashes alone. `prove`/`verify_proof` in
+  `root_job.py` build and check inclusion proofs
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
   (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory
-  stand-in locally), `CHECKPOINT_BUCKET` (checkpoint function only)
+  stand-in locally), `CHECKPOINT_BUCKET` (checkpoint and daily root functions only),
+  `ROOT_SIGNING_KEY_ID` (daily root function only)
 
 ## Deployment
 
