@@ -1,0 +1,5 @@
+[[allow]]
+rule = "terraform_unused_declarations"
+path = "infra/variables.tf"
+ticket = "AUDIT-26"
+expires = 2027-03-31

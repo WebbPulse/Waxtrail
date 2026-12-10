@@ -99,3 +99,18 @@ resource "aws_iam_role_policy" "github_actions_api_lambda_deploy" {
   role   = module.github_actions_role.role_name
   policy = module.api_lambda.deploy_policy_json
 }
+
+resource "terraform_data" "event_table_append_only" {
+  input = local.event_writer_actions
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for statement in jsondecode(local.api_runtime_policy).Statement :
+        length(setintersection(toset(flatten([statement.Action])), toset(local.forbidden_event_actions))) == 0
+        if statement.Sid == "MainTable"
+      ])
+      error_message = "The API role may not update or delete event items: only GetItem and PutItem write the main table."
+    }
+  }
+}
