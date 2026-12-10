@@ -62,9 +62,19 @@ _LENGTH_ERRORS: Final = frozenset({"string_too_long", "too_long"})
 """Pydantic error types that are size caps, reported as `too_large`."""
 
 _REDACTION: Final = Redaction()
+"""The same default scrubbing `webbpulse.audit` applies to its own payloads."""
+
+INVALID_STRING: Final = "invalid_string"
+"""The error code for a string, or object key, holding an unpaired UTF-16 surrogate."""
+
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+"""Any surrogate code point left after JSON decoding, which pairs every valid surrogate pair."""
 
 INVALID_NUMBER: Final = "invalid_number"
-"""The error code for a JSON number DynamoDB cannot store."""
+"""The error code for a JSON number that cannot be stored or hashed exactly."""
+
+MAX_SAFE_INTEGER: Final = 2**53 - 1
+"""The largest integer RFC 8785 canonical JSON, and so the hash chain, represents exactly."""
 
 MAX_NUMBER_DIGITS: Final = 38
 """DynamoDB's number precision, in significant digits."""
@@ -72,7 +82,9 @@ MAX_NUMBER_DIGITS: Final = 38
 MIN_NUMBER_EXPONENT: Final = -130
 MAX_NUMBER_EXPONENT: Final = 125
 """The adjusted exponent range of a nonzero DynamoDB number."""
-"""The same default scrubbing `webbpulse.audit` applies to its own payloads."""
+
+FLOAT_EXACT_LIMIT: Final = 2**53
+"""The magnitude from which every float is a whole number RFC 8785 writes as an unsafe integer."""
 
 ActionName = Annotated[str, StringConstraints(max_length=128, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$")]
 ActorKind = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
@@ -274,16 +286,20 @@ def _size_errors(raw: dict[str, object]) -> list[EventError]:
 
 
 def _storable(number: float) -> bool:
-    """Tell whether DynamoDB can store a JSON number exactly as decoded.
+    """Tell whether a JSON number can be stored and hashed exactly as decoded.
 
     Args:
         number: A decoded int or float.
 
     Returns:
-        False for infinities, NaN, more than 38 significant digits, or a magnitude outside
-        1e-130 to 1e126.
+        False for infinities, NaN, an integer outside the IEEE 754 safe range, a float whose
+        magnitude is 2**53 or more, more than 38 significant digits, or a magnitude outside
+        1e-130 to 1e126. A float that large is written by RFC 8785 as an integer, which reads
+        back after a round trip as an int the canonical form refuses.
     """
-    if isinstance(number, float) and not math.isfinite(number):
+    if isinstance(number, float) and (not math.isfinite(number) or abs(number) >= FLOAT_EXACT_LIMIT):
+        return False
+    if isinstance(number, int) and abs(number) > MAX_SAFE_INTEGER:
         return False
     decimal = Decimal(str(number)) if isinstance(number, float) else Decimal(number)
     significant = len("".join(map(str, decimal.as_tuple().digits)).rstrip("0"))
@@ -311,9 +327,48 @@ def _number_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[Event
             EventError(
                 loc=loc,
                 code=INVALID_NUMBER,
-                msg="A number must be finite, with at most 38 significant digits, between 1e-130 and 1e126.",
+                msg=(
+                    "A number must be finite, with at most 38 significant digits, and no smaller than 1e-130; "
+                    "its magnitude must be below 2**53."
+                ),
             )
         ]
+    return []
+
+
+def _string_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[EventError]:
+    """Find every string or key in a decoded event that is not valid Unicode text.
+
+    JSON may escape a lone surrogate, which decodes to a string UTF-8 cannot encode, so it
+    could be neither measured, hashed nor stored.
+
+    Args:
+        value: A decoded JSON value.
+        loc: Where `value` sits in the event.
+
+    Returns:
+        An `invalid_string` error at each such string or key.
+    """
+    error = EventError(loc=loc, code=INVALID_STRING, msg="A string must not contain an unpaired surrogate.")
+    if isinstance(value, str):
+        return [error] if _SURROGATE.search(value) else []
+    if isinstance(value, dict):
+        errors: list[EventError] = []
+        for key, item in value.items():
+            name = str(key)
+            if _SURROGATE.search(name):
+                errors.append(
+                    EventError(
+                        loc=(*loc, name.encode("utf-8", "backslashreplace").decode()),
+                        code=INVALID_STRING,
+                        msg=error.msg,
+                    )
+                )
+                continue
+            errors.extend(_string_errors(item, (*loc, name)))
+        return errors
+    if isinstance(value, list):
+        return [found for index, item in enumerate(value) for found in _string_errors(item, (*loc, index))]
     return []
 
 
@@ -336,6 +391,20 @@ def _kind_warnings(event: EventIn) -> tuple[EventError, ...]:
     )
 
 
+def _unreadable(raw: object) -> list[EventError]:
+    """Find what stops an event being validated at all: not an object, or text that is not Unicode.
+
+    Args:
+        raw: The decoded JSON value submitted at one index of the batch.
+
+    Returns:
+        The errors, empty when the event can be validated field by field.
+    """
+    if not isinstance(raw, dict):
+        return [EventError(loc=(), code="model_type", msg="An event must be a JSON object.")]
+    return _string_errors(raw)
+
+
 def validate_event(raw: object, *, received_at: datetime) -> ValidatedEvent | list[EventError]:
     """Validate one submitted event against wire v1.
 
@@ -346,8 +415,9 @@ def validate_event(raw: object, *, received_at: datetime) -> ValidatedEvent | li
     Returns:
         The accepted event, or every error found in it.
     """
-    if not isinstance(raw, dict):
-        return [EventError(loc=(), code="model_type", msg="An event must be a JSON object.")]
+    unreadable = _unreadable(raw)
+    if unreadable or not isinstance(raw, dict):
+        return unreadable
     event_object: dict[str, object] = {str(key): value for key, value in raw.items()}
     errors = _size_errors(event_object) + _number_errors(event_object)
     try:

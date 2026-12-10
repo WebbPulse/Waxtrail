@@ -19,12 +19,17 @@ class Settings(BaseServiceSettings):
         dynamodb_endpoint_url: A DynamoDB Local endpoint, or None to reach AWS.
         ingest_rate_limit: How many ingest requests one tenant may make per window.
         ingest_rate_window_seconds: The length of the ingest rate limit window.
+        tenant_kms_key_id: The environment's shared KMS key that wraps every tenant KEK,
+            or None off a deployment, where KEKs are wrapped in memory instead.
+        checkpoint_bucket: The Object Lock bucket checkpoints are anchored in.
     """
 
     dynamodb_table_prefix: str = "waxtrail-local"
     dynamodb_endpoint_url: str | None = None
     ingest_rate_limit: int = Field(default=600, ge=1)
     ingest_rate_window_seconds: int = Field(default=60, ge=1)
+    tenant_kms_key_id: str | None = None
+    checkpoint_bucket: str | None = None
 
 
 @lru_cache(maxsize=1)

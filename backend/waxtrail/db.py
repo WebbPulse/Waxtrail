@@ -1,8 +1,10 @@
 """The DynamoDB tables this backend owns, as specs Terraform, tests and local tooling share.
 
 `main` is the single table of events, stream heads and idempotency markers, with string
-`PK`/`SK`, on-demand billing, a TTL on `expires_at` and the sparse `by_correlation` index.
-`api-keys` is the shared `webbpulse.identity.api_keys` table and `rate-limits` the shared
+`PK`/`SK`, on-demand billing, a TTL on `expires_at`, the sparse `by_correlation` index and
+the sparse `dirty` index of stream heads awaiting a checkpoint. `tenant-keys` holds each tenant's
+wrapped key-encryption key; Terraform keeps it apart so it can carry its own recovery
+window and IAM. `api-keys` is the shared `webbpulse.identity.api_keys` table and `rate-limits` the shared
 `webbpulse.ratelimit` counter table.
 """
 
@@ -32,6 +34,18 @@ CORRELATION_PK: Final = "correlation_pk"
 CORRELATION_SK: Final = "correlation_sk"
 """The `by_correlation` sort key, `<occurred_at>#<id>`."""
 
+DIRTY: Final = "dirty"
+"""The sparse index over stream heads that have moved since their last checkpoint."""
+
+DIRTY_SHARD: Final = "dirty_shard"
+"""The `dirty` partition key: one of `DIRTY_SHARDS` shards, set only while a head is dirty."""
+
+DIRTY_SINCE: Final = "dirty_since"
+"""The `dirty` sort key: when the head first moved after its last checkpoint."""
+
+DIRTY_SHARDS: Final = 10
+"""How many `dirty` partitions heads are spread over, so no one partition runs hot."""
+
 SUMMARY_ATTRIBUTES: Final = (
     "id",
     "seq",
@@ -40,7 +54,6 @@ SUMMARY_ATTRIBUTES: Final = (
     "actor_id",
     "target_type",
     "target_id",
-    "target_label",
     "outcome",
     "dry_run",
     "environment",
@@ -59,6 +72,12 @@ MAIN_TABLE: Final = TableSpec(
             projection="INCLUDE",
             non_key_attributes=SUMMARY_ATTRIBUTES,
         ),
+        IndexSpec(
+            name=DIRTY,
+            hash_key=KeyAttribute(DIRTY_SHARD),
+            range_key=KeyAttribute(DIRTY_SINCE),
+            projection="KEYS_ONLY",
+        ),
     ),
     ttl_attribute=TTL_ATTRIBUTE,
 )
@@ -71,7 +90,14 @@ RATE_LIMIT_TABLE_SPEC: Final = TableSpec(
 )
 """The `webbpulse.ratelimit` counter table."""
 
-TABLES: Final = (MAIN_TABLE, API_KEY_TABLE, RATE_LIMIT_TABLE_SPEC)
+KEYS_TABLE: Final = TableSpec(
+    logical_name="tenant-keys",
+    partition_key=KeyAttribute("pk"),
+    sort_key=KeyAttribute("sk"),
+)
+"""Each tenant's wrapped KEK, as `<tenant_id>#KEK` / `<version>`."""
+
+TABLES: Final = (MAIN_TABLE, API_KEY_TABLE, RATE_LIMIT_TABLE_SPEC, KEYS_TABLE)
 """Every table the API function reads or writes."""
 
 

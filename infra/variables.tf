@@ -57,3 +57,24 @@ variable "domain_name" { # tflint-ignore: terraform_unused_declarations
   type        = string
   default     = "waxtrail.com"
 }
+
+variable "checkpoint_retention_days" {
+  description = "Days each checkpoint object is held under compliance-mode Object Lock, the bucket's default retention. Nobody, the root user included, can delete or overwrite a checkpoint inside it, and the retention of an object already written can never be shortened."
+  type        = number
+
+  validation {
+    condition     = var.checkpoint_retention_days >= 1 && var.checkpoint_retention_days <= 36500 && floor(var.checkpoint_retention_days) == var.checkpoint_retention_days
+    error_message = "checkpoint_retention_days must be a whole number of days from 1 to 36500."
+  }
+}
+
+variable "checkpoint_interval_minutes" {
+  description = "How often, in minutes, EventBridge Scheduler runs the checkpoint job. A stream's events are anchored at most this long after they arrive."
+  type        = number
+  default     = 15
+
+  validation {
+    condition     = var.checkpoint_interval_minutes >= 1 && var.checkpoint_interval_minutes <= 1440 && floor(var.checkpoint_interval_minutes) == var.checkpoint_interval_minutes
+    error_message = "checkpoint_interval_minutes must be a whole number of minutes from 1 to 1440."
+  }
+}

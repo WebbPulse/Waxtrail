@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 from webbpulse.dynamodb import Repository, TransactionCanceled
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint, revoke
 
 from waxtrail.db import CORRELATION_PK, TABLE, repository
+from waxtrail.domains.events.router import TENANT_SHREDDED
 from waxtrail.domains.events.schema import validate_event
-from waxtrail.domains.events.store import CHUNK_SIZE, MAX_HEAD_ATTEMPTS, EventStore, stream_pk
+from waxtrail.domains.events.store import (
+    CHUNK_SIZE,
+    EVENT_PURPOSE,
+    MAX_HEAD_ATTEMPTS,
+    EventStore,
+    StreamHead,
+    event_bindings,
+    head_item,
+    open_record,
+    read_head,
+    stream_pk,
+)
+from waxtrail.keyring import get_keyring
 from waxtrail.settings import get_settings, reset_settings_cache
 
 if TYPE_CHECKING:
@@ -39,6 +53,24 @@ def bearer(tenant_id: str, scopes: tuple[str, ...] = ("events:write",)) -> dict[
     store = DynamoApiKeyStore(repository(get_settings(), API_KEYS_TABLE))
     minted = mint(user_id=f"svc-{tenant_id}", tenant_id=tenant_id, scopes=scopes, kind="service", store=store)
     return {"Authorization": f"Bearer {minted.plaintext}"}
+
+
+def opened(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Rebuild a stored event's plaintext record by opening its sealed fields.
+
+    Args:
+        item: The stored event item.
+
+    Returns:
+        The plaintext record.
+    """
+    plaintext = get_keyring().decrypt(
+        str(item["tenant_id"]),
+        str(item["sealed"]),
+        purpose=EVENT_PURPOSE,
+        bindings=event_bindings(str(item["PK"]), int(item["seq"])),
+    )
+    return open_record(item, plaintext)
 
 
 def make_event(**overrides: object) -> dict[str, Any]:
@@ -164,7 +196,13 @@ def test_resending_an_idempotency_key_stores_no_duplicate(
     first = post(client, headers, [make_event(idempotency_key="evt-1")]).json()["results"][0]
     second = post(client, headers, [make_event(idempotency_key="evt-1"), make_event()]).json()["results"]
 
-    assert second[0] == {"index": 0, "status": "duplicate", "id": first["id"], "seq": first["seq"]}
+    assert second[0] == {
+        "index": 0,
+        "status": "duplicate",
+        "id": first["id"],
+        "seq": first["seq"],
+        "hash": first["hash"],
+    }
     assert second[1]["status"] == "created"
     assert second[1]["seq"] == 2
     assert len(stream_items(table, "t_a")) == 2
@@ -179,7 +217,13 @@ def test_repeated_key_inside_one_batch_is_stored_once(
     ]
 
     assert results[0]["status"] == "created"
-    assert results[1] == {"index": 1, "status": "duplicate", "id": results[0]["id"], "seq": results[0]["seq"]}
+    assert results[1] == {
+        "index": 1,
+        "status": "duplicate",
+        "id": results[0]["id"],
+        "seq": results[0]["seq"],
+        "hash": results[0]["hash"],
+    }
     assert len(stream_items(table, "t_a")) == 1
 
 
@@ -346,11 +390,9 @@ class RacingRepository(Repository):
             actions: The transaction's actions.
             client_request_token: The idempotency token.
         """
-        self.table.update_item(
-            Key={"PK": stream_pk("t_a", "ws_1"), "SK": "HEAD"},
-            UpdateExpression="ADD seq :one",
-            ExpressionAttributeValues={":one": 1},
-        )
+        current = read_head(self, "t_a", "ws_1")
+        moved = StreamHead(seq=current.seq + 1, hash=secrets.token_hex(32))
+        self.put(head_item("t_a", "ws_1", moved, "2026-01-01T00:00:00.000000Z"))
         super().transact_write(actions, client_request_token=client_request_token)
 
 
@@ -359,7 +401,9 @@ def test_a_stream_that_keeps_moving_reports_stream_busy() -> None:
     """After `MAX_HEAD_ATTEMPTS` lost races the events come back `stream_busy`, unstored."""
     settings = get_settings()
     pauses: list[float] = []
-    store = EventStore(RacingRepository("main", prefix=settings.dynamodb_table_prefix), sleep=pauses.append)
+    store = EventStore(
+        RacingRepository("main", prefix=settings.dynamodb_table_prefix), get_keyring(), sleep=pauses.append
+    )
     received_at = datetime.now(UTC)
     validated = validate_event(make_event(), received_at=received_at)
     assert not isinstance(validated, list)
@@ -446,7 +490,9 @@ def validated_events(count: int) -> list[tuple[int, ValidatedEvent]]:
 def test_transaction_conflicts_are_retried_then_reported_busy() -> None:
     """A head conflict is a lost race: backed off, retried, then `stream_busy`, never a 500."""
     pauses: list[float] = []
-    store = EventStore(ScriptedRepository([conflict() for _ in range(MAX_HEAD_ATTEMPTS)]), sleep=pauses.append)
+    store = EventStore(
+        ScriptedRepository([conflict() for _ in range(MAX_HEAD_ATTEMPTS)]), get_keyring(), sleep=pauses.append
+    )
 
     results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
 
@@ -462,7 +508,7 @@ def test_transaction_conflicts_are_retried_then_reported_busy() -> None:
 def test_a_contended_transaction_succeeds_on_retry(failure: Exception) -> None:
     """One conflict or throttle is retried against a fresh head and then commits."""
     pauses: list[float] = []
-    store = EventStore(ScriptedRepository([failure]), sleep=pauses.append)
+    store = EventStore(ScriptedRepository([failure]), get_keyring(), sleep=pauses.append)
 
     results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
 
@@ -472,7 +518,9 @@ def test_a_contended_transaction_succeeds_on_retry(failure: Exception) -> None:
 
 def test_a_failed_chunk_keeps_earlier_chunks_and_reports_the_rest_busy(table: Table) -> None:
     """A chunk that fails outright never turns committed chunks into a 500."""
-    store = EventStore(ScriptedRepository([client_error("ValidationException")], commits_before_failing=1))
+    store = EventStore(
+        ScriptedRepository([client_error("ValidationException")], commits_before_failing=1), get_keyring()
+    )
 
     results = store.append_batch("t_a", validated_events(CHUNK_SIZE + 5), received_at=datetime.now(UTC))
 
@@ -493,12 +541,28 @@ def test_redacted_correlation_and_environment_never_reach_flat_attributes(
     (item,) = stream_items(table, "t_a")
     assert CORRELATION_PK not in item
     assert "environment" not in item
-    assert item["context"] == {"correlation_id": "[redacted]", "environment": "[redacted]"}
+    assert "context" not in item
+    assert opened(item)["context"] == {"correlation_id": "[redacted]", "environment": "[redacted]"}
     assert github_token not in str(item)
     assert stripe_key not in str(item)
 
 
-@pytest.mark.parametrize("number", [b"1e400", b"-1e400", b"1" * 39, b"1e126", b"1e-131"])
+@pytest.mark.parametrize(
+    "number",
+    [
+        b"1e400",
+        b"-1e400",
+        b"1" * 39,
+        b"1e126",
+        b"1e-131",
+        b"9007199254740992",
+        b"-9007199254740992",
+        b"9007199254740992.0",
+        b"-9007199254740992.0",
+        b"1e16",
+        b"9.9e125",
+    ],
+)
 def test_numbers_dynamodb_cannot_store_are_invalid_per_event(
     client: TestClient, table: Table, headers: dict[str, str], number: bytes
 ) -> None:
@@ -525,8 +589,121 @@ def test_numbers_dynamodb_cannot_store_are_invalid_per_event(
 
 
 def test_numbers_at_dynamodb_limits_are_stored(client: TestClient, table: Table, headers: dict[str, str]) -> None:
-    """Thirty-eight digits, 9.9e125 and 1e-130 are all storable."""
-    payload = {"digits": int("9" * 38), "large": 9.9e125, "small": 1e-130, "zero": 0.0}
+    """The largest safe integer, the largest float below 2**53 and 1e-130 are all storable."""
+    payload = {
+        "digits": 2**53 - 1,
+        "negative": -(2**53 - 1),
+        "large": float(2**53 - 1),
+        "small": 1e-130,
+        "zero": 0.0,
+    }
 
     assert post(client, headers, [make_event(payload=payload)]).json()["results"][0]["status"] == "created"
+    assert len(stream_items(table, "t_a")) == 1
+
+
+@pytest.mark.parametrize(
+    ("fragment", "loc"),
+    [
+        (b'"reason": "bad \\ud800 text"', ["reason"]),
+        (b'"payload": {"k": ["ok", "\\udfff"]}', ["payload", "k", 1]),
+        (b'"payload": {"\\ud83d": 1}', ["payload", "\\ud83d"]),
+    ],
+)
+def test_an_unpaired_surrogate_is_invalid_not_a_server_error(
+    client: TestClient, table: Table, headers: dict[str, str], fragment: bytes, loc: list[object]
+) -> None:
+    """A lone surrogate fails its own event with `invalid_string`; a batch of only that answers 422."""
+    good = make_event()
+    body = (
+        b'{"events": [{"organization_id": "ws_1", "action": "issue.updated", "occurred_at": "'
+        + good["occurred_at"].encode()
+        + b'", "actor": {"id": "u"}, '
+        + fragment
+        + b"}]}"
+    )
+
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.status_code == 422
+    (result,) = response.json()["results"]
+    assert result["errors"] == [
+        {"loc": loc, "code": "invalid_string", "msg": "A string must not contain an unpaired surrogate."}
+    ]
+    assert stream_items(table, "t_a") == []
+
+
+def test_a_paired_surrogate_escape_is_ordinary_text(client: TestClient, table: Table, headers: dict[str, str]) -> None:
+    """An escaped surrogate pair decodes to one character and is stored."""
+    good = make_event()
+    body = (
+        b'{"events": [{"organization_id": "ws_1", "action": "issue.updated", "occurred_at": "'
+        + good["occurred_at"].encode()
+        + b'", "actor": {"id": "u"}, "reason": "ok \\ud83d\\ude00"}]}'
+    )
+
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.json()["results"][0]["status"] == "created"
+    assert opened(stream_items(table, "t_a")[0])["reason"] == "ok \U0001f600"
+
+
+class LostResponseRepository(Repository):
+    """A repository whose first transaction commits but answers as if it failed."""
+
+    def __init__(self, failure: Exception) -> None:
+        """Bind to the main table with the error the lost response surfaces as.
+
+        Args:
+            failure: Raised once, after the first transaction commits.
+        """
+        super().__init__(TABLE, prefix=get_settings().dynamodb_table_prefix)
+        self.failure: Exception | None = failure
+
+    def transact_write(self, actions: Sequence[Mapping[str, Any]], *, client_request_token: str | None = None) -> None:
+        """Run the transaction, then raise the pending failure once.
+
+        Args:
+            actions: The transaction's actions.
+            client_request_token: The idempotency token.
+
+        Raises:
+            Exception: The lost response, on the first call.
+        """
+        super().transact_write(actions, client_request_token=client_request_token)
+        failure, self.failure = self.failure, None
+        if failure is not None:
+            raise failure
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [client_error("InternalServerError"), client_error("ThrottlingException"), ReadTimeoutError(endpoint_url="x")],
+)
+def test_a_commit_whose_response_is_lost_is_not_written_twice(table: Table, failure: Exception) -> None:
+    """A transaction that landed before its error is reported created once, never appended again."""
+    pauses: list[float] = []
+    store = EventStore(LostResponseRepository(failure), get_keyring(), sleep=pauses.append)
+
+    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+
+    assert [(result.status, result.seq) for result in results.values()] == [("created", 1), ("created", 2)]
+    items = stream_items(table, "t_a")
+    assert [item["id"] for item in items] == [results[0].id, results[1].id]
+    assert [item["hash"] for item in items] == [results[0].hash, results[1].hash]
+    assert read_head(repository(get_settings()), "t_a", "ws_1").seq == 2
+    assert pauses == []
+
+
+def test_a_shredded_tenant_is_refused_with_403_and_nothing_is_stored(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """Ingest after a shred answers a clear 403 instead of sealing under a freshly minted key."""
+    assert post(client, headers, [make_event()]).status_code == 200
+    get_keyring().shred("t_a")
+
+    response = post(client, headers, [make_event()])
+
+    assert response.status_code == 403
+    assert response.json()["message"] == TENANT_SHREDDED
     assert len(stream_items(table, "t_a")) == 1

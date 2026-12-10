@@ -59,7 +59,7 @@ DOMAINS: Final = composition.DomainRegistry(
             title="Waxtrail events",
             load_routers=_events_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
-            repositories=("main", "api-keys", "rate-limits"),
+            repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
         ),
     ]
 )

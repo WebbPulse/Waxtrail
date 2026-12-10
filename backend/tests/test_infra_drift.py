@@ -1,0 +1,216 @@
+"""The Terraform for the event table matches the keys, indexes and items the code writes.
+
+`terraform test` overrides `module.dynamodb` and cannot see the Python side, so the blocks
+are read straight out of `infra/` instead.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from waxtrail.db import MAIN_TABLE
+from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
+
+INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
+
+DYNAMODB_TF: Final = INFRA / "dynamodb.tf"
+
+CHECKPOINTS_TF: Final = INFRA / "checkpoints.tf"
+
+_STRING: Final = re.compile(r'"([^"]*)"')
+
+
+@dataclass(frozen=True, slots=True)
+class TerraformIndex:
+    """One `global_secondary_indexes` entry as written in Terraform.
+
+    Attributes:
+        name: The index name.
+        hash_key: The index partition key.
+        range_key: The index sort key, or None.
+        projection: The projection type.
+        non_key_attributes: The attributes an `INCLUDE` projection copies.
+    """
+
+    name: str
+    hash_key: str
+    range_key: str | None
+    projection: str
+    non_key_attributes: tuple[str, ...]
+
+
+def _balanced(text: str, start: int, opening: str, closing: str) -> str:
+    """Return the bracketed span that opens at `start`, brackets included.
+
+    Args:
+        text: The HCL source.
+        start: The index of the opening bracket.
+        opening: The opening bracket.
+        closing: The matching closing bracket.
+
+    Returns:
+        The span from the opening bracket to its match.
+
+    Raises:
+        ValueError: When the bracket never closes.
+    """
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == opening:
+            depth += 1
+        elif text[index] == closing:
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    msg = f"unbalanced {opening} at {start}"
+    raise ValueError(msg)
+
+
+def _block(text: str, header: str, opening: str, closing: str) -> str:
+    """Find a `header = {` or `header = [` block and return its bracketed body.
+
+    Args:
+        text: The HCL source to search.
+        header: The attribute name before ` = `.
+        opening: The bracket that opens its value.
+        closing: The bracket that closes it.
+
+    Returns:
+        The block.
+
+    Raises:
+        ValueError: When the block is absent.
+    """
+    match = re.search(rf"(?m)^\s*{re.escape(header)}\s*=\s*{re.escape(opening)}", text)
+    if match is None:
+        msg = f"no {header} block"
+        raise ValueError(msg)
+    return _balanced(text, match.end() - 1, opening, closing)
+
+
+def _field(block: str, name: str) -> str | None:
+    """Read one string attribute of a block.
+
+    Args:
+        block: The block's source.
+        name: The attribute name.
+
+    Returns:
+        Its value, or None when the block does not set it.
+    """
+    match = re.search(rf'(?m)^\s*{re.escape(name)}\s*=\s*"([^"]*)"', block)
+    return None if match is None else match.group(1)
+
+
+def _indexes(table: str) -> list[TerraformIndex]:
+    """Read every index of a table block.
+
+    Args:
+        table: The table block's source.
+
+    Returns:
+        The indexes in the order they are written.
+    """
+    listing = _block(table, "global_secondary_indexes", "[", "]")
+    indexes: list[TerraformIndex] = []
+    position = listing.find("{")
+    while position != -1:
+        entry = _balanced(listing, position, "{", "}")
+        name = _field(entry, "name")
+        hash_key = _field(entry, "hash_key")
+        projection = _field(entry, "projection_type")
+        assert name is not None
+        assert hash_key is not None
+        assert projection is not None
+        non_key = re.search(r"non_key_attributes\s*=\s*\[", entry)
+        attributes = () if non_key is None else tuple(_STRING.findall(_balanced(entry, non_key.end() - 1, "[", "]")))
+        indexes.append(TerraformIndex(name, hash_key, _field(entry, "range_key"), projection, attributes))
+        position = listing.find("{", position + len(entry))
+    return indexes
+
+
+@pytest.fixture(scope="module")
+def main_table() -> str:
+    """Read the `main` table block out of `infra/dynamodb.tf`.
+
+    Returns:
+        The block's source.
+    """
+    return _block(DYNAMODB_TF.read_text(), MAIN_TABLE.logical_name, "{", "}")
+
+
+def test_every_key_attribute_is_declared_with_its_type(main_table: str) -> None:
+    """Terraform declares exactly the table and index key attributes the spec uses, with the same types."""
+    declared = set(re.findall(r'\{\s*name\s*=\s*"([^"]+)"\s*,\s*type\s*=\s*"([SNB])"\s*\}', main_table))
+    keys = [MAIN_TABLE.partition_key, *([MAIN_TABLE.sort_key] if MAIN_TABLE.sort_key else [])]
+    for index in MAIN_TABLE.gsis:
+        keys.extend([index.hash_key, *([index.range_key] if index.range_key else [])])
+
+    assert declared == {(key.name, key.type) for key in keys}
+
+
+def test_every_index_matches_the_spec(main_table: str) -> None:
+    """Each index has the spec's name, keys and projection, and Terraform has no extra index."""
+    expected = [
+        TerraformIndex(
+            index.name,
+            index.hash_key.name,
+            None if index.range_key is None else index.range_key.name,
+            index.projection,
+            index.non_key_attributes,
+        )
+        for index in MAIN_TABLE.gsis
+    ]
+
+    assert sorted(_indexes(main_table), key=lambda index: index.name) == sorted(expected, key=lambda index: index.name)
+
+
+def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:
+    """The table's own keys and TTL attribute are the spec's."""
+    sort_key = MAIN_TABLE.sort_key
+    head = main_table.split("global_secondary_indexes", maxsplit=1)[0]
+
+    assert _field(head, "hash_key") == MAIN_TABLE.partition_key.name
+    assert _field(head, "range_key") == (None if sort_key is None else sort_key.name)
+    assert _field(head, "ttl_attribute") == MAIN_TABLE.ttl_attribute
+
+
+def test_the_checkpoint_role_may_delete_exactly_dirty_marks() -> None:
+    """The checkpoint role's DeleteItem LeadingKeys pattern matches dirty marks, not streams or idempotency keys."""
+    patterns = _STRING.findall(_block(CHECKPOINTS_TF.read_text(), "dirty_mark_key_patterns", "[", "]"))
+    head = StreamHead(seq=1, hash="0" * 64)
+    mark = str(dirty_item("t_a", "ws_1", head, "2026-12-09T00:00:00Z")["PK"])
+    others = [stream_pk("t_a", "ws_1"), "I#t_a#ws_1#key"]
+
+    assert patterns == [f"{DIRTY_PREFIX}*"]
+    assert mark.startswith(DIRTY_PREFIX)
+    assert not any(key.startswith(DIRTY_PREFIX) for key in others)
+
+
+def _tfvar(environment: str, name: str) -> str:
+    """Read one top-level assignment from an environment's tfvars file.
+
+    Args:
+        environment: The tfvars file's name under infra/env, without its extension.
+        name: The variable to read.
+
+    Returns:
+        The assigned value, as written.
+
+    Raises:
+        AssertionError: If the file does not assign the variable.
+    """
+    text = (INFRA / "env" / f"{environment}.tfvars").read_text()
+    found = re.search(rf"^{name}\s*=\s*(\S+)\s*$", text, re.MULTILINE)
+    assert found is not None, f"{environment}.tfvars does not set {name}"
+    return found.group(1)
+
+
+def test_production_checkpoints_outlive_a_year_of_history() -> None:
+    """Production anchors stay locked for at least a year, so old history cannot be rewritten."""
+    assert int(_tfvar("production", "checkpoint_retention_days")) >= 365
