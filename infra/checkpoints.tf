@@ -192,7 +192,7 @@ resource "aws_s3_bucket_policy" "checkpoints" {
 
 module "checkpoint_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-function"
-  version = "2.56.0"
+  version = "2.57.0"
 
   function_name = local.checkpoint_function_name
   description   = "Anchors every moved Waxtrail stream head in the Object Lock checkpoint bucket."

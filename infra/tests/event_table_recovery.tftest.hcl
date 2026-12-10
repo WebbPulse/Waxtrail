@@ -1,0 +1,74 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-production-tenant-keys"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-production-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-production-checkpoints-123456789012"
+  }
+}
+
+variables {
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "production_event_table_keeps_the_longest_recovery_window" {
+  command = plan
+
+  variables {
+    environment = "production"
+  }
+
+  assert {
+    condition     = local.event_table_recovery_period_in_days == 35
+    error_message = "Production keeps 35 days of point-in-time recovery on the event table, the most AWS allows."
+  }
+}
+
+run "staging_event_table_leaves_recovery_unset" {
+  command = plan
+
+  variables {
+    environment = "staging"
+  }
+
+  assert {
+    condition     = local.event_table_recovery_period_in_days == null
+    error_message = "Staging has no point-in-time recovery, so the event table may not set a recovery window."
+  }
+}

@@ -1,6 +1,10 @@
+locals {
+  event_table_recovery_period_in_days = var.environment == "production" ? 35 : null
+}
+
 module "dynamodb" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/dynamodb-tables"
-  version = "2.52.0"
+  version = "2.57.0"
 
   name_prefix = local.prefix
 
@@ -14,9 +18,10 @@ module "dynamodb" {
         { name = "dirty_shard", type = "S" },
         { name = "dirty_since", type = "S" },
       ]
-      hash_key      = "PK"
-      range_key     = "SK"
-      ttl_attribute = "expires_at"
+      hash_key                = "PK"
+      range_key               = "SK"
+      ttl_attribute           = "expires_at"
+      recovery_period_in_days = local.event_table_recovery_period_in_days
       global_secondary_indexes = [
         {
           name            = "by_correlation"
