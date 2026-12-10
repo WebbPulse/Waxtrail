@@ -6,10 +6,10 @@ from waxtrail.lambda_api import API, build
 
 
 def test_entrypoint_builds_every_route() -> None:
-    """The deployed build carries the root, health and ingest routes."""
+    """The deployed build carries the root, health, ingest and API key routes."""
     paths = set(build().openapi()["paths"])
 
-    assert paths == {"/", "/health", "/v1/events"}
+    assert paths == {"/", "/health", "/v1/events", "/v1/api-keys", "/v1/api-keys/{key_id}"}
 
 
 def test_entrypoint_service_name() -> None:
