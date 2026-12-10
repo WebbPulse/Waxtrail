@@ -2,23 +2,7 @@ locals {
   checkpoint_function_name = "${local.prefix}-checkpoint"
   checkpoint_bucket_name   = "${local.prefix}-checkpoints-${data.aws_caller_identity.current.account_id}"
 
-  kek_row_attributes = [
-    "created_at",
-    "kms_key_id",
-    "pk",
-    "sk",
-    "wrapped_kek",
-  ]
-
-  clean_head_attributes = [
-    "PK",
-    "SK",
-    "hash",
-    "organization_id",
-    "seq",
-    "tenant_id",
-    "updated_at",
-  ]
+  dirty_mark_key_patterns = ["D#*"]
 
   checkpoint_runtime_policy = jsonencode({
     Version = "2012-10-17"
@@ -36,13 +20,13 @@ locals {
         Resource = [module.dynamodb.table_arns["main"]]
       },
       {
-        Sid      = "CleanHeads"
+        Sid      = "ClearDirtyMarks"
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
+        Action   = ["dynamodb:DeleteItem"]
         Resource = [module.dynamodb.table_arns["main"]]
         Condition = {
-          "ForAllValues:StringEquals" = {
-            "dynamodb:Attributes" = local.clean_head_attributes
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = local.dirty_mark_key_patterns
           }
           StringEqualsIfExists = {
             "dynamodb:ReturnValues" = "NONE"
@@ -52,7 +36,7 @@ locals {
       {
         Sid      = "UnwrapTenantKeks"
         Effect   = "Allow"
-        Action   = ["kms:Decrypt", "kms:GenerateDataKeyWithoutPlaintext"]
+        Action   = ["kms:Decrypt"]
         Resource = [module.tenant_foundation.pooled_key_arn]
         Condition = {
           StringEquals = { "kms:EncryptionContext:product" = local.project }
@@ -64,17 +48,6 @@ locals {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:Query"]
         Resource = [module.tenant_foundation.key_store_table_arn]
-      },
-      {
-        Sid      = "CreateTenantKeks"
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
-        Resource = [module.tenant_foundation.key_store_table_arn]
-        Condition = {
-          "ForAllValues:StringEquals" = {
-            "dynamodb:Attributes" = local.kek_row_attributes
-          }
-        }
       },
       {
         Sid      = "WriteCheckpoints"
@@ -162,6 +135,24 @@ resource "aws_s3_bucket_lifecycle_configuration" "checkpoints" {
 
 data "aws_iam_policy_document" "checkpoints_bucket" {
   statement {
+    sid       = "DenyPutWithoutIfNoneMatch"
+    effect    = "Deny"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.checkpoints.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
+    }
+  }
+
+  statement {
     sid     = "DenyInsecureTransport"
     effect  = "Deny"
     actions = ["s3:*"]
@@ -224,6 +215,20 @@ module "checkpoint_lambda" {
   system_log_level      = "INFO"
   enable_log_write      = true
   enable_xray           = true
+}
+
+resource "aws_cloudwatch_metric_alarm" "checkpoint_failures" {
+  alarm_name          = "${local.checkpoint_function_name}-failures"
+  alarm_description   = "A checkpoint run failed to anchor at least one dirty stream head; those streams stay unanchored until it succeeds."
+  namespace           = "Waxtrail"
+  metric_name         = "CheckpointFailed"
+  dimensions          = { Environment = var.environment }
+  statistic           = "Sum"
+  period              = var.checkpoint_interval_minutes * 60
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
 }
 
 resource "aws_iam_role_policy" "checkpoint_runtime" {

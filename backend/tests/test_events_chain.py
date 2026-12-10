@@ -9,17 +9,22 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
-from webbpulse.dynamodb import Repository
+from webbpulse.dynamodb import Repository, TransactionCanceled
 
-from waxtrail.db import DIRTY_SHARD, TABLE, repository
+from waxtrail.db import CORRELATION_PK, CORRELATION_SK, DIRTY_SHARD, TABLE, repository
 from waxtrail.domains.events.chain import GENESIS_HASH, verify
 from waxtrail.domains.events.schema import ValidatedEvent, validate_event
 from waxtrail.domains.events.store import (
+    DIRTY_SK,
     EVENT_PURPOSE,
+    DerivedAttributeMismatchError,
     EventStore,
+    StreamHead,
+    dirty_pk,
     event_bindings,
     open_record,
     read_head,
+    request_token,
     stream_pk,
 )
 from waxtrail.keyring import get_keyring
@@ -260,19 +265,23 @@ def test_a_writer_that_loses_the_head_rechains_onto_the_winner() -> None:
 def test_the_head_is_marked_dirty_in_one_stable_shard(
     client: TestClient, table: Table, headers: dict[str, str]
 ) -> None:
-    """A moved head joins the sparse `dirty` index; its shard does not change as it moves."""
+    """A moved head gets a `D#` mark in the sparse `dirty` index; its shard and age stay put as it moves."""
     _ = table
     repo = Repository(TABLE, prefix=get_settings().dynamodb_table_prefix)
-    key = {"PK": stream_pk("t_a", "ws_1"), "SK": "HEAD"}
+    key = {"PK": dirty_pk("t_a", "ws_1"), "SK": DIRTY_SK}
     post(client, headers, [make_event()])
     first = repo.get(key, consistent=True)
     post(client, headers, [make_event()])
     second = repo.get(key, consistent=True)
+    head_item = repo.get({"PK": stream_pk("t_a", "ws_1"), "SK": "HEAD"}, consistent=True)
     assert first is not None
     assert second is not None
+    assert head_item is not None
 
     assert first[DIRTY_SHARD] == second[DIRTY_SHARD]
     assert first["dirty_since"] == second["dirty_since"]
+    assert (second["seq"], second["hash"]) == (head_item["seq"], head_item["hash"])
+    assert DIRTY_SHARD not in head_item
 
 
 @pytest.mark.parametrize(
@@ -348,3 +357,118 @@ def test_free_text_names_and_labels_are_stored_only_sealed(
     }
     assert record["target"] == event["target"]
     assert verify([record]) == result["hash"]
+
+
+@pytest.mark.parametrize(
+    ("name", "forged"),
+    [
+        ("actor_id", "u_forged"),
+        ("target_id", "d_forged"),
+        ("target_type", "invoice"),
+        ("environment", "staging"),
+        (CORRELATION_PK, "C#t_a#ws_1#c_forged"),
+        (CORRELATION_SK, "2020-01-01T00:00:00+00:00#evt_forged"),
+        ("PK", "S#t_a#ws_2"),
+        ("SK", "E#00000000000000000009"),
+    ],
+)
+def test_an_index_attribute_that_disagrees_with_the_hashed_record_is_refused(
+    client: TestClient, table: Table, headers: dict[str, str], name: str, forged: str
+) -> None:
+    """Rewriting a flat attribute that queries filter on is caught when the event is opened."""
+    post(
+        client,
+        headers,
+        [
+            make_event(
+                actor={"id": "u_1"},
+                target={"type": "doc", "id": "d_1"},
+                context={"environment": "production", "correlation_id": "c_1"},
+            )
+        ],
+    )
+    (item,) = stored_events(table, "t_a")
+    assert plaintext(item)["id"] == item["id"]
+    opened = get_keyring().decrypt(
+        str(item["tenant_id"]),
+        str(item["sealed"]),
+        purpose=EVENT_PURPOSE,
+        bindings=event_bindings(str(item["PK"]), int(item["seq"])),
+    )
+
+    with pytest.raises(DerivedAttributeMismatchError, match=name):
+        open_record({**item, name: forged}, opened)
+
+
+def test_an_index_attribute_added_to_an_event_without_one_is_refused(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """An event with no target or correlation cannot be made to show up under one."""
+    post(client, headers, [make_event(target=None, context={})])
+    (item,) = stored_events(table, "t_a")
+    opened = get_keyring().decrypt(
+        str(item["tenant_id"]),
+        str(item["sealed"]),
+        purpose=EVENT_PURPOSE,
+        bindings=event_bindings(str(item["PK"]), int(item["seq"])),
+    )
+
+    for name, forged in (("target_id", "d_1"), (CORRELATION_PK, "C#t_a#ws_1#c_1"), ("environment", "production")):
+        with pytest.raises(DerivedAttributeMismatchError, match=name):
+            open_record({**item, name: forged}, opened)
+
+
+class TokenRecordingRepository(Repository):
+    """A repository that records each transaction's token and fails the first one as contended."""
+
+    def __init__(self) -> None:
+        """Bind to the event table with nothing recorded."""
+        super().__init__(TABLE, prefix=get_settings().dynamodb_table_prefix)
+        self.calls: list[tuple[str | None, list[dict[str, Any]]]] = []
+
+    def transact_write(self, actions: Sequence[Mapping[str, Any]], *, client_request_token: str | None = None) -> None:
+        """Record the call, refuse the first as a transaction conflict, and run the rest.
+
+        Args:
+            actions: The transaction's actions.
+            client_request_token: The idempotency token.
+
+        Raises:
+            TransactionCanceled: On the first call, without writing anything.
+        """
+        self.calls.append((client_request_token, [dict(action) for action in actions]))
+        if len(self.calls) == 1:
+            raise TransactionCanceled([{"Code": "TransactionConflict"}] * len(actions))
+        super().transact_write(actions, client_request_token=client_request_token)
+
+
+@pytest.mark.usefixtures("table")
+def test_each_chunk_carries_a_deterministic_request_token_reused_on_retry() -> None:
+    """A retry onto the same head resends the same transaction under the same token."""
+    repo = TokenRecordingRepository()
+    store = EventStore(repo, get_keyring(), sleep=lambda _: None)
+    events = [(0, validated()), (1, validated())]
+
+    store.append_batch("t_a", events, received_at=datetime.now(UTC))
+
+    (first_token, first_actions), (second_token, second_actions) = repo.calls
+    ids = [str(item["id"]) for item in stored_events_by_repo(repo)]
+    assert first_token == second_token == request_token(StreamHead(seq=0, hash=GENESIS_HASH), ids)
+    assert first_token is not None
+    assert len(first_token) <= 36
+    assert first_actions == second_actions
+    assert request_token(StreamHead(seq=1, hash=GENESIS_HASH), ids) != first_token
+    assert request_token(StreamHead(seq=0, hash=GENESIS_HASH), ids[:1]) != first_token
+
+
+def stored_events_by_repo(repo: Repository) -> list[dict[str, Any]]:
+    """Read stream `t_a`/`ws_1`'s event items through a repository.
+
+    Args:
+        repo: The event repository.
+
+    Returns:
+        The items in sequence order.
+    """
+    condition = Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#")
+    return [dict(item) for item in repo.iter_query(condition, consistent=True)]

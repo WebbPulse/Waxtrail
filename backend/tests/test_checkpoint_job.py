@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -10,10 +11,12 @@ import pytest
 from botocore.exceptions import ClientError
 from webbpulse.dynamodb import Repository
 
-from waxtrail.checkpoint_job import Checkpointer, checkpoint_key, handler
-from waxtrail.db import DIRTY_SHARD, TABLE
+from waxtrail import checkpoint_job
+from waxtrail.checkpoint_job import Checkpointer, CheckpointRun, checkpoint_key, emit_metrics, handler
+from waxtrail.db import DIRTY_SHARD, KEYS_TABLE, TABLE
 from waxtrail.domains.events.store import StreamHead, read_head
-from waxtrail.keyring import get_keyring
+from waxtrail.keyring import KEK_VERSION, get_keyring, kek_pk
+from waxtrail.offboarding import shred_tenant
 from waxtrail.settings import get_settings, reset_settings_cache
 
 from .test_events_ingest import bearer, make_event, post
@@ -64,18 +67,17 @@ def events() -> Repository:
     return Repository(TABLE, prefix=get_settings().dynamodb_table_prefix)
 
 
-def head(tenant_id: str) -> dict[str, Any]:
-    """Read a stream's raw head item.
+def dirty(tenant_id: str) -> bool:
+    """Tell whether a stream still has a dirty mark.
 
     Args:
         tenant_id: The tenant, in organization `ws_1`.
 
     Returns:
-        The head item.
+        True when the stream's `D#` mark exists and is listed in the `dirty` index.
     """
-    item = events().get({"PK": f"S#{tenant_id}#ws_1", "SK": "HEAD"}, consistent=True)
-    assert item is not None
-    return dict(item)
+    item = events().get({"PK": f"D#{tenant_id}#ws_1", "SK": "D"}, consistent=True)
+    return item is not None and DIRTY_SHARD in item
 
 
 def test_moved_heads_are_sealed_locked_and_marked_clean(client: TestClient, s3: S3Client) -> None:
@@ -95,7 +97,7 @@ def test_moved_heads_are_sealed_locked_and_marked_clean(client: TestClient, s3: 
         assert stream.hash.encode() not in sealed
         body = json.loads(get_keyring().open_object(tenant_id, sealed, object_key=key))
         assert (body["tenant_id"], body["seq"], body["hash"]) == (tenant_id, seq, stream.hash)
-        assert DIRTY_SHARD not in head(tenant_id)
+        assert not dirty(tenant_id)
         assert stream.dirty_since is None
 
 
@@ -161,9 +163,9 @@ def test_a_head_that_moves_during_its_checkpoint_stays_dirty(client: TestClient,
     run = Checkpointer(events(), get_keyring(), MovingS3(s3, client), bucket=BUCKET).run()  # pyright: ignore[reportArgumentType]
 
     assert (run.anchored, run.moved) == (0, 1)
-    assert DIRTY_SHARD in head("t_a")
+    assert dirty("t_a")
     assert Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run().anchored == 1
-    assert DIRTY_SHARD not in head("t_a")
+    assert not dirty("t_a")
 
 
 def test_the_handler_runs_against_the_configured_bucket(
@@ -174,7 +176,7 @@ def test_the_handler_runs_against_the_configured_bucket(
     monkeypatch.setenv("CHECKPOINT_BUCKET", BUCKET)
     reset_settings_cache()
 
-    assert handler({}, None) == {"anchored": 1, "moved": 0, "failed": 0}
+    assert handler({}, None) == {"anchored": 1, "moved": 0, "failed": 0, "shredded": 0}
     assert s3.list_objects_v2(Bucket=BUCKET)["KeyCount"] == 1
 
 
@@ -212,22 +214,119 @@ def test_an_existing_checkpoint_is_never_overwritten(client: TestClient, s3: S3C
     assert run.anchored == 1
     assert s3.get_object(Bucket=BUCKET, Key=key)["Body"].read() == b"first"
     assert len(s3.list_object_versions(Bucket=BUCKET, Prefix=key).get("Versions", [])) == 1
-    assert DIRTY_SHARD not in head("t_a")
+    assert not dirty("t_a")
+
+
+def drop_kek(tenant_id: str) -> None:
+    """Delete a tenant's KEK row outright, as if it was never created.
+
+    Args:
+        tenant_id: The tenant.
+    """
+    keys = Repository(KEYS_TABLE.logical_name, prefix=get_settings().dynamodb_table_prefix)
+    keys.delete({"pk": kek_pk(tenant_id), "sk": KEK_VERSION})
 
 
 def test_one_failing_stream_does_not_stop_the_others(
     client: TestClient, s3: S3Client, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A shredded tenant's stream fails and stays dirty; every other stream is still anchored."""
+    """A stream that cannot be sealed fails and stays dirty; every other stream is still anchored."""
     post(client, bearer("t_a"), [make_event()])
     post(client, bearer("t_b"), [make_event()])
     post(client, bearer("t_c"), [make_event()])
-    get_keyring().shred("t_b")
+    drop_kek("t_b")
 
     run = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
 
     assert (run.anchored, run.moved, run.failed) == (2, 0, 1)
-    assert DIRTY_SHARD not in head("t_a")
-    assert DIRTY_SHARD in head("t_b")
-    assert DIRTY_SHARD not in head("t_c")
-    assert "S#t_b#ws_1" in caplog.text
+    assert not dirty("t_a")
+    assert dirty("t_b")
+    assert not dirty("t_c")
+    assert "D#t_b#ws_1" in caplog.text
+
+
+def test_the_checkpoint_job_never_creates_a_kek(client: TestClient, s3: S3Client) -> None:
+    """A tenant with no KEK row fails its checkpoint rather than getting a fresh key."""
+    post(client, bearer("t_a"), [make_event()])
+    drop_kek("t_a")
+
+    run = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
+
+    assert run.failed == 1
+    keys = Repository(KEYS_TABLE.logical_name, prefix=get_settings().dynamodb_table_prefix)
+    assert keys.get({"pk": kek_pk("t_a"), "sk": KEK_VERSION}, consistent=True) is None
+    assert s3.list_objects_v2(Bucket=BUCKET)["KeyCount"] == 0
+
+
+def test_a_shredded_tenants_mark_is_dropped(client: TestClient, s3: S3Client) -> None:
+    """A shredded stream can never be anchored, so its mark is deleted instead of failing every run."""
+    post(client, bearer("t_a"), [make_event()])
+    post(client, bearer("t_b"), [make_event()])
+    get_keyring().shred("t_b")
+
+    run = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
+
+    assert (run.anchored, run.failed, run.shredded) == (1, 0, 1)
+    assert not dirty("t_b")
+    assert Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run() == CheckpointRun()
+
+
+def test_shredding_a_tenant_clears_its_marks(client: TestClient, s3: S3Client) -> None:
+    """Offboarding deletes every dirty mark the tenant holds and leaves other tenants' alone."""
+    _ = s3
+    post(client, bearer("t_a"), [make_event()])
+    post(client, bearer("t_a"), [make_event(organization_id="ws_2")])
+    post(client, bearer("t_b"), [make_event()])
+
+    shred_tenant(get_keyring(), events(), "t_a")
+
+    assert not dirty("t_a")
+    assert events().get({"PK": "D#t_a#ws_2", "SK": "D"}, consistent=True) is None
+    assert dirty("t_b")
+
+
+def test_failures_do_not_use_up_a_shards_budget(
+    client: TestClient, s3: S3Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Heads that keep failing at the front of a shard never stop a newer head behind them."""
+    monkeypatch.setattr(checkpoint_job, "DIRTY_SHARDS", 1)
+    monkeypatch.setattr(checkpoint_job, "MAX_HEADS_PER_SHARD", 1)
+    all_in_shard_zero = events()
+    for tenant_id in ("t_a", "t_b", "t_c"):
+        post(client, bearer(tenant_id), [make_event()])
+        mark = all_in_shard_zero.get({"PK": f"D#{tenant_id}#ws_1", "SK": "D"}, consistent=True)
+        assert mark is not None
+        all_in_shard_zero.put({**mark, DIRTY_SHARD: "0"})
+    drop_kek("t_a")
+    drop_kek("t_b")
+
+    run = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
+
+    assert (run.anchored, run.failed) == (1, 2)
+    assert not dirty("t_c")
+
+
+def test_the_handler_emits_failed_and_moved_as_embedded_metrics() -> None:
+    """Non-zero counts become one EMF line in the `Waxtrail` namespace; a quiet run emits nothing."""
+    out = io.StringIO()
+    emit_metrics(CheckpointRun(anchored=3, moved=1, failed=2), "staging", stream=out)
+    emit_metrics(CheckpointRun(anchored=3), "staging", stream=out)
+
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 1
+    line = json.loads(lines[0])
+    directive = line["_aws"]["CloudWatchMetrics"][0]
+    assert directive["Namespace"] == "Waxtrail"
+    assert directive["Dimensions"] == [["Environment"]]
+    assert {metric["Name"] for metric in directive["Metrics"]} == {"CheckpointFailed", "CheckpointMoved"}
+    assert (line["Environment"], line["CheckpointFailed"], line["CheckpointMoved"]) == ("staging", 2, 1)
+
+
+def test_clearing_a_mark_never_writes_the_head(client: TestClient, s3: S3Client) -> None:
+    """Anchoring leaves the head item exactly as the writer stored it."""
+    post(client, bearer("t_a"), [make_event()])
+    before = events().get({"PK": "S#t_a#ws_1", "SK": "HEAD"}, consistent=True)
+
+    Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
+
+    assert events().get({"PK": "S#t_a#ws_1", "SK": "HEAD"}, consistent=True) == before

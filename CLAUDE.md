@@ -63,28 +63,40 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
   `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event
   `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
-  idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL.
+  idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
+  mark `D#<tenant>#<org>`/`D`.
   `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
   and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
 - **Append-only chain**: events are never updated or deleted; no role holds
-  `UpdateItem` or `DeleteItem` on the main table (`infra/tests`). Each stream is
-  one SHA-256 hash chain over the RFC 8785 form of the plaintext event
+  `UpdateItem` on the main table, and the only `DeleteItem` is the checkpoint
+  role's, limited by `dynamodb:LeadingKeys` to `D#*` (`infra/tests`). Each
+  stream is one SHA-256 hash chain over the RFC 8785 form of the plaintext event
   (`domains/events/chain.py`); the head is replaced by a conditional put on its
-  `seq` and `hash`, so concurrent writers serialise into one linear chain. A
-  moved head carries `dirty_shard`/`dirty_since` (sparse KEYS_ONLY GSI `dirty`)
-  until checkpointed
+  `seq` and `hash`, so concurrent writers serialise into one linear chain. Each
+  chunk's transaction also puts the stream's dirty mark (`dirty_shard`/
+  `dirty_since`, sparse KEYS_ONLY GSI `dirty`) and carries a ClientRequestToken
+  derived from the head seq and event ids. Reading an event recomputes its
+  flat index attributes from the hashed record and refuses a mismatch
 - **Encryption**: PLAT-241 pooled model. `waxtrail/keyring.py` is a local seam
   until `webbpulse` ships PLAT-243: one KMS key per environment and one wrapped
   KEK per tenant in `waxtrail-<env>-tenant-keys` (`<tenant>#KEK`/`0001`, 7-day
   PITR, no backups), both from the platform `tenant-foundation` module. The
-  KEK is created lazily on first seal. Context, payload, before, after, reason
+  KEK is created lazily on first seal by the API; the checkpoint job seals with
+  `create=False` and cannot write the key store. Every seal and open reads the
+  KEK row consistently, so a shred stops every warm instance at once; the cache
+  only saves the KMS Decrypt. Context, payload, before, after, reason
   and actor IP are sealed together in `sealed`; shredding a tenant deletes its
   KEK rows
 - **Checkpoints**: `waxtrail-<env>-checkpoint` (`waxtrail.checkpoint_job`, same
   zip) runs every 15 minutes from EventBridge Scheduler and writes each dirty
   head, sealed, to `checkpoints/<tenant>/<org>/<seq>.json` in
   `waxtrail-<env>-checkpoints-<account>`, an Object Lock bucket with
-  compliance-mode default retention (`checkpoint_retention_days`)
+  compliance-mode default retention (`checkpoint_retention_days`) whose policy
+  denies any `PutObject` without `If-None-Match`. Anchoring deletes the dirty
+  mark only if the head has not moved; a shredded tenant's marks are deleted.
+  Each run emits `CheckpointFailed`/`CheckpointMoved` as EMF (namespace
+  `Waxtrail`, only when non-zero) and `waxtrail-<env>-checkpoint-failures`
+  alarms on any failure
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
   (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory

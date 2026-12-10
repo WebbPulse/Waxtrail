@@ -1,25 +1,27 @@
 """The scheduled job that anchors every moved stream head in the Object Lock bucket.
 
 EventBridge Scheduler runs `handler` every fifteen minutes. It walks the sparse `dirty`
-index shard by shard and, for each stream head that moved since its last checkpoint:
+index shard by shard and, for each stream whose head moved since its last checkpoint:
 
 1. reads the head consistently and builds the checkpoint: the stream, its last sequence
    and hash, and when it was anchored;
-2. seals it under the tenant's KEK, creating the KEK if the tenant has none yet;
+2. seals it under the tenant's existing KEK, never creating one;
 3. writes it to `checkpoints/<tenant>/<org>/<seq>-<hash>.json` in the bucket, only if no
    object holds that key yet, where compliance-mode Object Lock retention means nobody,
    the root user included, can change or delete it before retention ends;
-4. clears the head's dirty mark with a put conditioned on the head not having moved.
+4. deletes the stream's dirty mark, conditioned on the mark still naming that head.
 
 A head that moved again in between keeps its dirty mark and is anchored on the next run.
-A stream that fails, such as a shredded tenant or a throttled write, is logged and keeps
-its dirty mark; the run goes on with every other stream and reports how many failed.
-Nothing runs, and nothing is billed, while no stream moves.
+A shredded tenant's mark is deleted, as there is nothing left to anchor. Any other failure
+is logged and keeps its mark, and the run pages on past it, so failures never use up a
+shard's budget. Each run logs its counts as CloudWatch embedded metrics.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
@@ -32,12 +34,13 @@ from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed
 
 from waxtrail.db import DIRTY, DIRTY_SHARD, DIRTY_SHARDS, repository
-from waxtrail.domains.events.store import HEAD_SK, StreamHead, head_item, iso
-from waxtrail.keyring import get_keyring
+from waxtrail.domains.events.store import DIRTY_PREFIX, DIRTY_SK, HEAD_SK, StreamHead, iso
+from waxtrail.keyring import TenantShreddedError, get_keyring
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from typing import TextIO
 
     from mypy_boto3_s3 import S3Client
     from webbpulse.dynamodb import Repository
@@ -50,7 +53,16 @@ CHECKPOINT_SCHEMA_VERSION: Final = 1
 _LOG: Final = logging.getLogger(__name__)
 
 MAX_HEADS_PER_SHARD: Final = 500
-"""The most heads one run anchors from one shard; the rest wait for the next run."""
+"""The most heads one run handles from one shard, failures not counted; the rest wait."""
+
+METRIC_NAMESPACE: Final = "Waxtrail"
+"""The CloudWatch namespace of the job's embedded metrics."""
+
+FAILED_METRIC: Final = "CheckpointFailed"
+"""The metric counting heads a run could not anchor; the alarm fires on any."""
+
+MOVED_METRIC: Final = "CheckpointMoved"
+"""The metric counting heads that moved again before their mark could be cleared."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,11 +73,13 @@ class CheckpointRun:
         anchored: Heads checkpointed and marked clean.
         moved: Heads checkpointed that moved again before they could be marked clean.
         failed: Heads that could not be checkpointed, left dirty for the next run.
+        shredded: Marks of shredded tenants, deleted unanchored.
     """
 
     anchored: int = 0
     moved: int = 0
     failed: int = 0
+    shredded: int = 0
 
 
 ALREADY_WRITTEN: Final = "PreconditionFailed"
@@ -154,46 +168,57 @@ class Checkpointer:
         anchored = 0
         moved = 0
         failed = 0
+        shredded = 0
         for shard in range(DIRTY_SHARDS):
-            keys = list(
-                self._events.iter_query(
-                    Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY, max_items=MAX_HEADS_PER_SHARD
-                )
-            )
-            for key in keys:
+            handled = 0
+            for key in self._events.iter_query(Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY):
+                if handled >= MAX_HEADS_PER_SHARD:
+                    break
+                mark = str(key["PK"])
                 try:
-                    outcome = self._checkpoint(str(key["PK"]))
+                    outcome = self._checkpoint(mark)
+                except TenantShreddedError:
+                    self._events.delete({"PK": mark, "SK": DIRTY_SK})
+                    shredded += 1
+                    continue
                 except Exception:  # noqa: BLE001
-                    _LOG.exception("Checkpoint failed for stream %s; it stays dirty for the next run.", key["PK"])
+                    _LOG.exception("Checkpoint failed for %s; it stays dirty for the next run.", mark)
                     failed += 1
                     continue
+                handled += 1
                 anchored += outcome is True
                 moved += outcome is False
-        return CheckpointRun(anchored=anchored, moved=moved, failed=failed)
+        return CheckpointRun(anchored=anchored, moved=moved, failed=failed, shredded=shredded)
 
-    def _checkpoint(self, stream: str) -> bool | None:
-        """Checkpoint one stream whose head the dirty index lists.
+    def _checkpoint(self, mark: str) -> bool | None:
+        """Checkpoint the stream one dirty mark names.
 
         Args:
-            stream: The stream's partition key.
+            mark: The dirty mark's partition key, `D#<tenant>#<org>`.
 
         Returns:
             True when anchored and marked clean, False when it moved again first, None when
-            it was no longer dirty.
+            the stream has no head.
         """
+        stream = "S#" + mark.removeprefix(DIRTY_PREFIX)
         item = self._events.get({"PK": stream, "SK": HEAD_SK}, consistent=True)
-        if item is None or DIRTY_SHARD not in item:
+        if item is None:
             return None
-        return self._anchor(item)
+        return self._anchor(mark, item)
 
-    def _anchor(self, item: Mapping[str, object]) -> bool:
-        """Write one head's checkpoint, then mark the head clean if it has not moved.
+    def _anchor(self, mark: str, item: Mapping[str, object]) -> bool:
+        """Write one head's checkpoint, then delete its dirty mark if the head has not moved.
 
         Args:
-            item: The dirty head item, read consistently.
+            mark: The dirty mark's partition key.
+            item: The head item, read consistently.
 
         Returns:
-            True when the head was marked clean, False when it moved again first.
+            True when the mark was cleared, False when the head moved again first.
+
+        Raises:
+            TenantShreddedError: When the tenant was shredded.
+            KekUnavailableError: When the tenant has no KEK; the job never creates one.
         """
         tenant_id = str(item["tenant_id"])
         organization_id = str(item["organization_id"])
@@ -204,7 +229,7 @@ class Checkpointer:
             self._s3.put_object(
                 Bucket=self._bucket,
                 Key=object_key,
-                Body=self._keyring.seal_object(tenant_id, body, object_key=object_key),
+                Body=self._keyring.seal_object(tenant_id, body, object_key=object_key, create=False),
                 ContentType="application/octet-stream",
                 ChecksumAlgorithm="SHA256",
                 IfNoneMatch="*",
@@ -212,12 +237,47 @@ class Checkpointer:
         except ClientError as error:
             if error.response.get("Error", {}).get("Code") != ALREADY_WRITTEN:
                 raise
-        clean = head_item(tenant_id, organization_id, head, str(item["updated_at"]))
         try:
-            self._events.put(clean, condition=Attr("seq").eq(head.seq) & Attr("hash").eq(head.hash))
+            self._events.delete(
+                {"PK": mark, "SK": DIRTY_SK}, condition=Attr("seq").eq(head.seq) & Attr("hash").eq(head.hash)
+            )
         except ConditionFailed:
             return False
         return True
+
+
+def emit_metrics(run: CheckpointRun, environment: str, *, stream: TextIO | None = None) -> None:
+    """Log a run's failed and moved counts as one CloudWatch embedded-metric line.
+
+    Only counts above zero are emitted, so a quiet environment publishes no data points
+    and the alarm, which treats missing data as fine, costs nothing at rest.
+
+    Args:
+        run: The run's counts.
+        environment: The `Environment` dimension.
+        stream: Where to write the line; standard output, which Lambda ships to its log group, by default.
+    """
+    values = {FAILED_METRIC: run.failed, MOVED_METRIC: run.moved}
+    emitted = {name: value for name, value in values.items() if value > 0}
+    if not emitted:
+        return
+    line = {
+        "_aws": {
+            "Timestamp": int(datetime.now(UTC).timestamp() * 1000),
+            "CloudWatchMetrics": [
+                {
+                    "Namespace": METRIC_NAMESPACE,
+                    "Dimensions": [["Environment"]],
+                    "Metrics": [{"Name": name, "Unit": "Count"} for name in emitted],
+                }
+            ],
+        },
+        "Environment": environment,
+        **emitted,
+    }
+    target = sys.stdout if stream is None else stream
+    target.write(json.dumps(line) + "\n")
+    target.flush()
 
 
 def handler(event: Mapping[str, object], context: object) -> dict[str, int]:
@@ -244,4 +304,5 @@ def handler(event: Mapping[str, object], context: object) -> dict[str, int]:
         boto3.client("s3", region_name=settings.aws_region),
         bucket=settings.checkpoint_bucket,
     ).run()
-    return {"anchored": run.anchored, "moved": run.moved, "failed": run.failed}
+    emit_metrics(run, settings.environment)
+    return {"anchored": run.anchored, "moved": run.moved, "failed": run.failed, "shredded": run.shredded}

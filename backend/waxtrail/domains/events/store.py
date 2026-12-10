@@ -3,7 +3,10 @@
 A stream is one `(tenant, organization)` pair. Its events are appended in request order
 under a per-stream sequence held on the stream head item, in chunks of `CHUNK_SIZE`, each
 chunk one `TransactWriteItems`: a conditional put per event, a conditional put per
-idempotency marker, and a conditional put of the head. A marker that already exists turns
+idempotency marker, a conditional put of the head and a put of the stream's dirty mark.
+The transaction carries a `ClientRequestToken` derived from the head it builds on and its
+events' ids, and a retry onto the same head resends the identical transaction, so a commit
+whose response was lost is never applied twice. A marker that already exists turns
 its event into a duplicate of the stored one; a head that moved under us is a concurrent
 writer, retried with jittered backoff and then reported as `stream_busy`.
 
@@ -18,13 +21,16 @@ sealed together into one `sealed` attribute under the tenant's KEK, bound to the
 stream and sequence. The hash covers their plaintext, so a shredded tenant's chain can no
 longer be verified, which is the point of a shred.
 
-A head that moves is marked dirty in the sparse `dirty` index until the checkpoint job
-anchors it.
+A head that moves gets a dirty mark, its own item in the sparse `dirty` index, holding
+the head's sequence and hash, until the checkpoint job anchors it and deletes the mark.
+Keeping the mark off the head means the checkpoint role only ever deletes `D#` items and
+never writes a head, an event or an idempotency marker.
 
 | Item | PK | SK |
 |---|---|---|
 | Event | `S#<tenant>#<org>` | `E#<seq, 20 digits>` |
 | Stream head | `S#<tenant>#<org>` | `HEAD` |
+| Dirty mark | `D#<tenant>#<org>` | `D` |
 | Idempotency marker | `I#<tenant>#<org>#<key>` | `I` |
 """
 
@@ -41,11 +47,19 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Final, Literal
 
 import rfc8785
-from boto3.dynamodb.conditions import Attr
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import TransactionCanceled, new_ulid
 
-from waxtrail.db import CORRELATION_PK, CORRELATION_SK, DIRTY_SHARD, DIRTY_SHARDS, DIRTY_SINCE, TTL_ATTRIBUTE
+from waxtrail.db import (
+    CORRELATION_PK,
+    CORRELATION_SK,
+    DIRTY,
+    DIRTY_SHARD,
+    DIRTY_SHARDS,
+    DIRTY_SINCE,
+    TTL_ATTRIBUTE,
+)
 from waxtrail.domains.events.chain import GENESIS_HASH, HASHED_FIELDS, link
 from waxtrail.domains.events.schema import SCHEMA_VERSION
 
@@ -59,7 +73,7 @@ if TYPE_CHECKING:
     from waxtrail.keyring import TenantKeyring
 
 CHUNK_SIZE: Final = 45
-"""Events per transaction: two actions each plus the head stays under DynamoDB's 100."""
+"""Events per transaction: two actions each plus the head and the dirty mark stay under DynamoDB's 100."""
 
 MAX_HEAD_ATTEMPTS: Final = 5
 """How many times a chunk is tried against a moving stream head before it is `stream_busy`."""
@@ -72,6 +86,13 @@ IDEMPOTENCY_WINDOW: Final = timedelta(days=7)
 
 HEAD_SK: Final = "HEAD"
 MARKER_SK: Final = "I"
+DIRTY_SK: Final = "D"
+
+DIRTY_PREFIX: Final = "D#"
+"""The partition-key prefix of every dirty mark, and the only one the checkpoint role may delete."""
+
+REQUEST_TOKEN_LENGTH: Final = 36
+"""The longest `ClientRequestToken` DynamoDB accepts."""
 
 CONTENDED_REASONS: Final = frozenset(
     {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded", "RequestLimitExceeded"}
@@ -148,6 +169,20 @@ class StreamHead:
 NEW_STREAM: Final = StreamHead(seq=0, hash=GENESIS_HASH)
 
 
+class DerivedAttributeMismatchError(ValueError):
+    """A stored event's index attribute disagrees with the hashed record it was derived from."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    """One chunk's transaction, built once per head so a retry resends it unchanged."""
+
+    actions: list[dict[str, object]]
+    roles: list[_Pending | None]
+    hashes: list[str]
+    token: str
+
+
 @dataclass(frozen=True, slots=True)
 class _Pending:
     """One event waiting to be written, with its id fixed across retries."""
@@ -180,6 +215,33 @@ def event_sk(seq: int) -> str:
         The event sort key.
     """
     return f"E#{seq:020d}"
+
+
+def dirty_pk(tenant_id: str, organization_id: str) -> str:
+    """Build the partition key of a stream's dirty mark.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+
+    Returns:
+        The dirty mark partition key.
+    """
+    return f"{DIRTY_PREFIX}{tenant_id}#{organization_id}"
+
+
+def request_token(head: StreamHead, event_ids: Sequence[str]) -> str:
+    """Derive a chunk's `ClientRequestToken` from the head it builds on and its events' ids.
+
+    Args:
+        head: The head the chunk is chained onto.
+        event_ids: The chunk's event ids, in order.
+
+    Returns:
+        A token DynamoDB accepts, the same for every send of the same chunk onto the same head.
+    """
+    digest = hashlib.sha256(f"{head.seq}:{','.join(event_ids)}".encode()).hexdigest()
+    return digest[:REQUEST_TOKEN_LENGTH]
 
 
 def marker_pk(tenant_id: str, organization_id: str, idempotency_key: str) -> str:
@@ -264,20 +326,19 @@ def dirty_shard(pk: str) -> str:
 
 
 def head_item(tenant_id: str, organization_id: str, head: StreamHead, updated_at: str) -> Item:
-    """Build a stream head item, dirty when `head.dirty_since` is set.
+    """Build a stream head item.
 
     Args:
         tenant_id: The tenant.
         organization_id: The organization.
-        head: The head's sequence, hash and dirty mark.
+        head: The head's sequence and hash.
         updated_at: When the head last moved.
 
     Returns:
         The item.
     """
-    pk = stream_pk(tenant_id, organization_id)
-    item: Item = {
-        "PK": pk,
+    return {
+        "PK": stream_pk(tenant_id, organization_id),
         "SK": HEAD_SK,
         "seq": head.seq,
         "hash": head.hash,
@@ -285,10 +346,50 @@ def head_item(tenant_id: str, organization_id: str, head: StreamHead, updated_at
         "organization_id": organization_id,
         "updated_at": updated_at,
     }
-    if head.dirty_since is not None:
-        item[DIRTY_SHARD] = dirty_shard(pk)
-        item[DIRTY_SINCE] = head.dirty_since
-    return item
+
+
+def dirty_item(tenant_id: str, organization_id: str, head: StreamHead, dirty_since: str) -> Item:
+    """Build a stream's dirty mark, which lists the head in the sparse `dirty` index.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        head: The head awaiting a checkpoint.
+        dirty_since: When the head first moved after its last checkpoint.
+
+    Returns:
+        The item, carrying the head's sequence and hash so clearing it can be conditioned on them.
+    """
+    return {
+        "PK": dirty_pk(tenant_id, organization_id),
+        "SK": DIRTY_SK,
+        DIRTY_SHARD: dirty_shard(stream_pk(tenant_id, organization_id)),
+        DIRTY_SINCE: dirty_since,
+        "seq": head.seq,
+        "hash": head.hash,
+        "tenant_id": tenant_id,
+        "organization_id": organization_id,
+    }
+
+
+def clear_dirty_marks(repository: Repository, tenant_id: str) -> int:
+    """Delete every dirty mark a tenant holds, such as after it is shredded.
+
+    Args:
+        repository: The repository over the event table.
+        tenant_id: The tenant.
+
+    Returns:
+        How many marks were deleted.
+    """
+    prefix = f"{DIRTY_PREFIX}{tenant_id}#"
+    cleared = 0
+    for shard in range(DIRTY_SHARDS):
+        for key in repository.iter_query(Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY):
+            if str(key["PK"]).startswith(prefix):
+                repository.delete({"PK": key["PK"], "SK": key["SK"]})
+                cleared += 1
+    return cleared
 
 
 def head_condition(head: StreamHead) -> object:
@@ -436,9 +537,14 @@ class EventStore:
         results: dict[int, WriteResult] = {}
         remaining = list(chunk)
         lost_races = 0
+        prepared: dict[tuple[int, str, tuple[str, ...]], _Prepared] = {}
         while remaining:
             head = read_head(self._repo, tenant_id, organization_id)
-            outcome = self._attempt(tenant_id, organization_id, remaining, head, received_at)
+            key = (head.seq, head.hash, tuple(item.id for item in remaining))
+            built = prepared.get(key)
+            if built is None:
+                built = prepared[key] = self._prepare(tenant_id, organization_id, remaining, head, received_at)
+            outcome = self._attempt(tenant_id, organization_id, remaining, head, built)
             if outcome is None:
                 lost_races += 1
                 if lost_races >= MAX_HEAD_ATTEMPTS:
@@ -450,13 +556,41 @@ class EventStore:
             remaining = [item for item in remaining if item.index not in outcome]
         return results
 
-    def _attempt(
+    def _prepare(
         self,
         tenant_id: str,
         organization_id: str,
         remaining: Sequence[_Pending],
         head: StreamHead,
         received_at: datetime,
+    ) -> _Prepared:
+        """Build the transaction that writes the remaining events onto `head`.
+
+        Args:
+            tenant_id: The tenant.
+            organization_id: The organization.
+            remaining: The events still to write, in order.
+            head: The head to chain them onto.
+            received_at: When the batch arrived.
+
+        Returns:
+            The actions, their roles, the events' hashes and the request token.
+        """
+        actions, roles, hashes = self._actions(tenant_id, organization_id, remaining, head, received_at)
+        return _Prepared(
+            actions=actions,
+            roles=roles,
+            hashes=hashes,
+            token=request_token(head, [item.id for item in remaining]),
+        )
+
+    def _attempt(
+        self,
+        tenant_id: str,
+        organization_id: str,
+        remaining: Sequence[_Pending],
+        head: StreamHead,
+        prepared: _Prepared,
     ) -> dict[int, WriteResult] | None:
         """Try to write the remaining events onto `head` in one transaction.
 
@@ -465,7 +599,7 @@ class EventStore:
             organization_id: The organization.
             remaining: The events still to write, in order.
             head: The head to chain them onto.
-            received_at: When the batch arrived.
+            prepared: The transaction built for exactly these events on exactly this head.
 
         Returns:
             Every event created, or the duplicates found, by request index; None when another
@@ -476,9 +610,9 @@ class EventStore:
             ClientError: When DynamoDB refused the write outright.
             BotoCoreError: When the response was lost and the chunk did not land.
         """
-        actions, roles, hashes = self._actions(tenant_id, organization_id, remaining, head, received_at)
+        roles, hashes = prepared.roles, prepared.hashes
         try:
-            self._repo.transact_write(actions)
+            self._repo.transact_write(prepared.actions, client_request_token=prepared.token)
         except TransactionCanceled as cancelled:
             duplicates = (
                 self._duplicates(tenant_id, organization_id, cancelled.reasons, roles)
@@ -589,12 +723,17 @@ class EventStore:
         not_stored = Attr("PK").not_exists()
         expiry = int((received_at + IDEMPOTENCY_WINDOW).timestamp())
         prev_hash = head.hash
-        for seq, item in enumerate(chunk, head.seq + 1):
-            record = event_record(tenant_id, item.event, item.id, seq, received_at)
+        records = [
+            event_record(tenant_id, item.event, item.id, seq, received_at)
+            for seq, item in enumerate(chunk, head.seq + 1)
+        ]
+        sealed_values = self._keyring.encrypt_many(
+            tenant_id,
+            [(sealed_plaintext(record), event_bindings(pk, int(str(record["seq"])))) for record in records],
+            purpose=EVENT_PURPOSE,
+        )
+        for seq, (item, record, sealed) in enumerate(zip(chunk, records, sealed_values, strict=True), head.seq + 1):
             event_hash = link(prev_hash, record)
-            sealed = self._keyring.encrypt(
-                tenant_id, sealed_plaintext(record), purpose=EVENT_PURPOSE, bindings=event_bindings(pk, seq)
-            )
             stored = event_item(record, item.event, prev_hash=prev_hash, event_hash=event_hash, sealed=sealed)
             actions.append(self._repo.put_action(stored, condition=not_stored))
             roles.append(None)
@@ -613,12 +752,15 @@ class EventStore:
                 lapsed = Attr(TTL_ATTRIBUTE).lt(int(received_at.timestamp()))
                 actions.append(self._repo.put_action(marker, condition=not_stored | lapsed))
                 roles.append(item)
-        last = StreamHead(seq=head.seq + len(chunk), hash=prev_hash, dirty_since=head.dirty_since or iso(received_at))
+        last = StreamHead(seq=head.seq + len(chunk), hash=prev_hash)
         actions.append(
             self._repo.put_action(
                 head_item(tenant_id, organization_id, last, iso(received_at)), condition=head_condition(head)
             )
         )
+        roles.append(None)
+        dirty_since = head.dirty_since or iso(received_at)
+        actions.append(self._repo.put_action(dirty_item(tenant_id, organization_id, last, dirty_since)))
         roles.append(None)
         return actions, roles, hashes
 
@@ -641,7 +783,7 @@ def _created(chunk: Sequence[_Pending], head: StreamHead, hashes: Sequence[str])
 
 
 def read_head(repository: Repository, tenant_id: str, organization_id: str) -> StreamHead:
-    """Read a stream's head, consistently.
+    """Read a stream's head and its dirty mark, consistently.
 
     Args:
         repository: The repository over the event table.
@@ -654,7 +796,8 @@ def read_head(repository: Repository, tenant_id: str, organization_id: str) -> S
     item = repository.get({"PK": stream_pk(tenant_id, organization_id), "SK": HEAD_SK}, consistent=True)
     if item is None:
         return NEW_STREAM
-    dirty_since = item.get(DIRTY_SINCE)
+    mark = repository.get({"PK": dirty_pk(tenant_id, organization_id), "SK": DIRTY_SK}, consistent=True)
+    dirty_since = None if mark is None else mark.get(DIRTY_SINCE)
     return StreamHead(
         seq=int(item["seq"]),
         hash=str(item["hash"]),
@@ -869,7 +1012,9 @@ def _unredacted(validated: ValidatedEvent, field: str) -> str | None:
 def open_record(item: Mapping[str, object], plaintext: bytes) -> dict[str, JsonValue]:
     """Rebuild an event's plaintext record from its stored item and opened `sealed` bytes.
 
-    The inverse of `event_item` and `sealed_plaintext`: what `chain.verify` checks.
+    The inverse of `event_item` and `sealed_plaintext`: what `chain.verify` checks. The
+    item's index attributes are recomputed from the rebuilt record and must match, since the
+    hash does not cover them and a query trusts them.
 
     Args:
         item: The stored event item, as DynamoDB returns it.
@@ -877,6 +1022,10 @@ def open_record(item: Mapping[str, object], plaintext: bytes) -> dict[str, JsonV
 
     Returns:
         The record, with `prev_hash` and `hash` alongside its hashed fields.
+
+    Raises:
+        TypeError: When the sealed fields are not a JSON object.
+        DerivedAttributeMismatchError: When an index attribute disagrees with the record.
     """
     secret = _plain(json.loads(plaintext))
     if not isinstance(secret, dict):
@@ -890,7 +1039,67 @@ def open_record(item: Mapping[str, object], plaintext: bytes) -> dict[str, JsonV
     for path, name in SEALED_PATHS:
         if name in secret:
             rebuilt = _with(rebuilt, path, secret[name])
-    return dict(rebuilt) if isinstance(rebuilt, dict) else record
+    opened = dict(rebuilt) if isinstance(rebuilt, dict) else record
+    check_derived_attributes(item, opened)
+    return opened
+
+
+def derived_attributes(record: Mapping[str, JsonValue]) -> dict[str, object | None]:
+    """Recompute the index attributes an event item carries from its plaintext record.
+
+    `environment` and the correlation keys are left out of an item when redaction changed
+    them, so they map here to the value they must hold when present.
+
+    Args:
+        record: The event's plaintext record.
+
+    Returns:
+        Each derived attribute's expected value, None where it must be absent.
+    """
+    tenant_id = str(record.get("tenant_id"))
+    organization_id = str(record.get("organization_id"))
+    seq = record.get("seq")
+    actor = record.get("actor")
+    target = record.get("target")
+    context = record.get("context")
+    actor_id = actor.get("id") if isinstance(actor, dict) else None
+    target_type = target.get("type") if isinstance(target, dict) else None
+    target_id = target.get("id") if isinstance(target, dict) else None
+    environment = context.get("environment") if isinstance(context, dict) else None
+    correlation_id = context.get("correlation_id") if isinstance(context, dict) else None
+    return {
+        "PK": stream_pk(tenant_id, organization_id),
+        "SK": event_sk(seq) if isinstance(seq, int) else None,
+        "actor_id": actor_id,
+        "target_type": target_type,
+        "target_id": target_id,
+        "environment": environment,
+        CORRELATION_PK: None if correlation_id is None else f"C#{tenant_id}#{organization_id}#{correlation_id}",
+        CORRELATION_SK: None if correlation_id is None else f"{record.get('occurred_at')}#{record.get('id')}",
+    }
+
+
+OPTIONAL_DERIVED: Final = frozenset({"environment", CORRELATION_PK, CORRELATION_SK})
+"""Derived attributes an item may omit though its record has a value, because redaction changed it."""
+
+
+def check_derived_attributes(item: Mapping[str, object], record: Mapping[str, JsonValue]) -> None:
+    """Check that an event item's index attributes are exactly what its record derives.
+
+    Args:
+        item: The stored event item.
+        record: The plaintext record rebuilt from it.
+
+    Raises:
+        DerivedAttributeMismatchError: At the first attribute that disagrees.
+    """
+    for name, expected in derived_attributes(record).items():
+        stored = item.get(name)
+        if stored is None and (expected is None or name in OPTIONAL_DERIVED):
+            continue
+        if stored != expected:
+            msg = f"{name} does not match the hashed record"
+            raise DerivedAttributeMismatchError(msg)
 
 
 def _plain(value: object) -> JsonValue:

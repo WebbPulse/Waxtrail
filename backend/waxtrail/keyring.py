@@ -16,7 +16,11 @@ goes. The design is PLAT-241's pooled model:
   that tenant's data keys again, and the tombstone stops a new KEK being minted for it.
 
 `ensure_org_key` is called lazily on the first seal, never on decrypt, and refuses a
-tombstoned tenant: a tenant that has been shredded stays shredded.
+tombstoned tenant: a tenant that has been shredded stays shredded. A caller that must never
+mint a KEK, such as the checkpoint job, seals with `create=False`.
+
+Every seal and open reads the tenant's KEK row consistently first, so a shred on one
+instance is honoured by every other at once; the cache only saves the KMS `Decrypt`.
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ from waxtrail.db import KEYS_TABLE
 from waxtrail.settings import Settings, get_settings
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from webbpulse.dynamodb import Item
 
@@ -63,7 +67,8 @@ KEK_VERSION: Final = "0001"
 """The version every KEK is created at; rotation is off, so it is the only one."""
 
 CACHE_TTL: Final = timedelta(minutes=15)
-"""How long an unwrapped KEK is reused before KMS is asked again."""
+"""How long an unwrapped KEK is reused before KMS is asked again. The row is still read on
+every use, so the TTL bounds KMS calls, never how long a shred takes to apply."""
 
 CACHE_SIZE: Final = 1024
 """The most tenants whose unwrapped KEKs are held at once."""
@@ -272,7 +277,7 @@ class TenantKeyring:
         self._kms_key_id = kms_key_id
         self._clock = clock
         self._now = now
-        self._cache: OrderedDict[str, tuple[float, str, bytes]] = OrderedDict()
+        self._cache: OrderedDict[str, tuple[float, WrappedKek, bytes]] = OrderedDict()
         self._lock = threading.Lock()
 
     def ensure_org_key(self, org_id: str) -> KekRef:
@@ -319,8 +324,16 @@ class TenantKeyring:
             return winner.ref
         return ref
 
-    def encrypt(self, org_id: str, plaintext: bytes, *, purpose: str, bindings: Mapping[str, str]) -> str:
-        """Seal one value for a tenant, creating the tenant's KEK if it has none.
+    def encrypt(
+        self,
+        org_id: str,
+        plaintext: bytes,
+        *,
+        purpose: str,
+        bindings: Mapping[str, str],
+        create: bool = True,
+    ) -> str:
+        """Seal one value for a tenant.
 
         Args:
             org_id: The tenant.
@@ -328,16 +341,46 @@ class TenantKeyring:
             purpose: What the value is, bound into the additional data.
             bindings: Where it is stored, such as its stream and sequence, bound into the
                 additional data so a sealed value moved to another row will not open.
+            create: Whether to create the tenant's KEK when it has none.
 
         Returns:
             The envelope, as the `v1.<kid>.<wk>.<nonce>.<ct>` string.
 
         Raises:
             TenantShreddedError: When the tenant was shredded.
+            KekUnavailableError: When the tenant has no KEK and `create` is false.
         """
-        version, kek = self._kek(org_id, create=True)
+        return self.encrypt_many(org_id, [(plaintext, bindings)], purpose=purpose, create=create)[0]
+
+    def encrypt_many(
+        self,
+        org_id: str,
+        values: Sequence[tuple[bytes, Mapping[str, str]]],
+        *,
+        purpose: str,
+        create: bool = True,
+    ) -> list[str]:
+        """Seal several values for one tenant after a single check that its KEK is live.
+
+        Args:
+            org_id: The tenant.
+            values: Each plaintext with the bindings it is sealed to.
+            purpose: What the values are, bound into each one's additional data.
+            create: Whether to create the tenant's KEK when it has none.
+
+        Returns:
+            Each envelope string, in the order given.
+
+        Raises:
+            TenantShreddedError: When the tenant was shredded.
+            KekUnavailableError: When the tenant has no KEK and `create` is false.
+        """
+        version, kek = self._kek(org_id, create=create)
         provider = LocalKeyProvider(kek, key_id=kek_key_id(org_id, version))
-        return seal(provider, org_id, plaintext, aad=_aad(purpose, bindings)).to_attribute()
+        return [
+            seal(provider, org_id, plaintext, aad=_aad(purpose, bindings)).to_attribute()
+            for plaintext, bindings in values
+        ]
 
     def decrypt(self, org_id: str, sealed: str, *, purpose: str, bindings: Mapping[str, str]) -> bytes:
         """Open one value sealed for a tenant. Never creates a KEK.
@@ -362,18 +405,24 @@ class TenantKeyring:
         provider = LocalKeyProvider(kek, key_id=kek_key_id(org_id, version))
         return open_(provider, org_id, envelope, aad=_aad(purpose, bindings))
 
-    def seal_object(self, org_id: str, body: bytes, *, object_key: str) -> bytes:
+    def seal_object(self, org_id: str, body: bytes, *, object_key: str, create: bool = True) -> bytes:
         """Seal an object body for a tenant, bound to the key it is stored under.
 
         Args:
             org_id: The tenant.
             body: The object's plaintext body.
             object_key: The storage key, bound into the additional data.
+            create: Whether to create the tenant's KEK when it has none.
 
         Returns:
             The sealed body, the envelope string as ASCII bytes.
+
+        Raises:
+            TenantShreddedError: When the tenant was shredded.
+            KekUnavailableError: When the tenant has no KEK and `create` is false.
         """
-        return self.encrypt(org_id, body, purpose="object", bindings={"object_key": object_key}).encode("ascii")
+        sealed = self.encrypt(org_id, body, purpose="object", bindings={"object_key": object_key}, create=create)
+        return sealed.encode("ascii")
 
     def open_object(self, org_id: str, sealed: bytes, *, object_key: str) -> bytes:
         """Open an object body sealed by `seal_object`. Never creates a KEK.
@@ -450,7 +499,10 @@ class TenantKeyring:
         return WrappedKek(ref=ref, ciphertext=base64.b64decode(str(row["wrapped_kek"])))
 
     def _kek(self, org_id: str, *, create: bool) -> tuple[str, bytes]:
-        """Return a tenant's unwrapped KEK, from the cache or KMS.
+        """Return a tenant's unwrapped KEK after a consistent read of its row.
+
+        The row is read on every call, so a shred made through any instance is seen at once;
+        a cached plaintext is used only while it still matches that row.
 
         Args:
             org_id: The tenant.
@@ -460,15 +512,22 @@ class TenantKeyring:
             The KEK version and its 32 plaintext bytes.
 
         Raises:
+            TenantShreddedError: When the tenant was shredded.
             KekUnavailableError: When the tenant has no KEK and `create` is false.
         """
         now = self._clock()
-        with self._lock:
-            cached = self._cache.get(org_id)
-            if cached is not None and cached[0] > now:
-                self._cache.move_to_end(org_id)
-                return cached[1], cached[2]
-        stored = self._stored(org_id)
+        try:
+            stored = self._stored(org_id)
+        except TenantShreddedError:
+            with self._lock:
+                self._cache.pop(org_id, None)
+            raise
+        if stored is not None:
+            with self._lock:
+                cached = self._cache.get(org_id)
+                if cached is not None and cached[0] > now and cached[1] == stored:
+                    self._cache.move_to_end(org_id)
+                    return stored.ref.version, cached[2]
         if stored is None:
             if not create:
                 msg = f"tenant {org_id!r} has no KEK"
@@ -487,7 +546,7 @@ class TenantKeyring:
             msg = "KMS returned a malformed Decrypt response."
             raise TypeError(msg)
         with self._lock:
-            self._cache[org_id] = (now + CACHE_TTL.total_seconds(), stored.ref.version, plaintext)
+            self._cache[org_id] = (now + CACHE_TTL.total_seconds(), stored, plaintext)
             self._cache.move_to_end(org_id)
             while len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)

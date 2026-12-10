@@ -245,3 +245,41 @@ def test_a_deployed_environment_without_a_kms_key_refuses_to_start() -> None:
 
     with pytest.raises(RuntimeError, match="TENANT_KMS_KEY_ID"):
         build_keyring(settings)
+
+
+def test_a_shred_on_one_instance_reaches_a_warm_instance_at_once(keys_table: Repository, kms: CountingKms) -> None:
+    """Another keyring with the tenant's KEK cached refuses to seal or open the moment it is shredded."""
+    shredder = make_keyring(keys_table, kms)
+    warm = make_keyring(keys_table, kms)
+    sealed = shredder.encrypt("t_a", b"secret", purpose="event", bindings=BINDINGS)
+    assert warm.decrypt("t_a", sealed, purpose="event", bindings=BINDINGS) == b"secret"
+
+    shredder.shred("t_a")
+
+    with pytest.raises(TenantShreddedError):
+        warm.decrypt("t_a", sealed, purpose="event", bindings=BINDINGS)
+    with pytest.raises(TenantShreddedError):
+        warm.encrypt("t_a", b"more", purpose="event", bindings=BINDINGS)
+
+
+def test_sealing_without_create_never_mints_a_kek(keys_table: Repository, kms: CountingKms) -> None:
+    """A caller that may not create keys fails on a tenant with none and leaves the key store untouched."""
+    keyring = make_keyring(keys_table, kms)
+
+    with pytest.raises(KekUnavailableError):
+        keyring.seal_object("t_a", b"checkpoint", object_key="checkpoints/t_a/1.json", create=False)
+    with pytest.raises(KekUnavailableError):
+        keyring.encrypt("t_a", b"value", purpose="event", bindings=BINDINGS, create=False)
+
+    assert keys_table.get({"pk": kek_pk("t_a"), "sk": KEK_VERSION}, consistent=True) is None
+    assert kms.generated == 0
+
+
+def test_sealing_without_create_uses_an_existing_kek(keys_table: Repository, kms: CountingKms) -> None:
+    """Once a tenant has a KEK, sealing without create works and opens as usual."""
+    keyring = make_keyring(keys_table, kms)
+    keyring.ensure_org_key("t_a")
+
+    sealed = keyring.seal_object("t_a", b"checkpoint", object_key="k", create=False)
+
+    assert keyring.open_object("t_a", sealed, object_key="k") == b"checkpoint"

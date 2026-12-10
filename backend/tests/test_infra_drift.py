@@ -14,7 +14,7 @@ from typing import Final
 import pytest
 
 from waxtrail.db import MAIN_TABLE
-from waxtrail.domains.events.store import StreamHead, head_item
+from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
 
 INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
 
@@ -180,12 +180,16 @@ def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:
     assert _field(head, "ttl_attribute") == MAIN_TABLE.ttl_attribute
 
 
-def test_the_checkpoint_role_may_write_exactly_a_clean_head() -> None:
-    """The IAM attribute allowlist on the checkpoint role's PutItem is the clean head item, nothing more."""
-    allowed = set(_STRING.findall(_block(CHECKPOINTS_TF.read_text(), "clean_head_attributes", "[", "]")))
-    clean = head_item("t_a", "ws_1", StreamHead(seq=1, hash="0" * 64), "2026-12-09T00:00:00Z")
+def test_the_checkpoint_role_may_delete_exactly_dirty_marks() -> None:
+    """The checkpoint role's DeleteItem LeadingKeys pattern matches dirty marks, not streams or idempotency keys."""
+    patterns = _STRING.findall(_block(CHECKPOINTS_TF.read_text(), "dirty_mark_key_patterns", "[", "]"))
+    head = StreamHead(seq=1, hash="0" * 64)
+    mark = str(dirty_item("t_a", "ws_1", head, "2026-12-09T00:00:00Z")["PK"])
+    others = [stream_pk("t_a", "ws_1"), "I#t_a#ws_1#key"]
 
-    assert allowed == set(clean)
+    assert patterns == [f"{DIRTY_PREFIX}*"]
+    assert mark.startswith(DIRTY_PREFIX)
+    assert not any(key.startswith(DIRTY_PREFIX) for key in others)
 
 
 def _tfvar(environment: str, name: str) -> str:
