@@ -2,6 +2,16 @@ locals {
   checkpoint_function_name = "${local.prefix}-checkpoint"
   checkpoint_bucket_name   = "${local.prefix}-checkpoints-${data.aws_caller_identity.current.account_id}"
 
+  clean_head_attributes = [
+    "PK",
+    "SK",
+    "hash",
+    "organization_id",
+    "seq",
+    "tenant_id",
+    "updated_at",
+  ]
+
   checkpoint_runtime_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -12,10 +22,24 @@ locals {
         Resource = ["${module.dynamodb.table_arns["main"]}/index/dirty"]
       },
       {
-        Sid      = "ReadAndCleanHeads"
+        Sid      = "ReadHeads"
         Effect   = "Allow"
-        Action   = local.event_writer_actions
+        Action   = ["dynamodb:GetItem"]
         Resource = [module.dynamodb.table_arns["main"]]
+      },
+      {
+        Sid      = "CleanHeads"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [module.dynamodb.table_arns["main"]]
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:Attributes" = local.clean_head_attributes
+          }
+          StringEqualsIfExists = {
+            "dynamodb:ReturnValues" = "NONE"
+          }
+        }
       },
       {
         Sid      = "WriteCheckpoints"

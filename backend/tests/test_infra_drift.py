@@ -1,7 +1,7 @@
-"""The Terraform for the event table declares exactly the keys and indexes `db.MAIN_TABLE` uses.
+"""The Terraform for the event table matches the keys, indexes and items the code writes.
 
-`terraform test` overrides `module.dynamodb`, so it cannot see this drift; the table block
-is read straight out of `infra/dynamodb.tf` instead.
+`terraform test` overrides `module.dynamodb` and cannot see the Python side, so the blocks
+are read straight out of `infra/` instead.
 """
 
 from __future__ import annotations
@@ -14,8 +14,13 @@ from typing import Final
 import pytest
 
 from waxtrail.db import MAIN_TABLE
+from waxtrail.domains.events.store import StreamHead, head_item
 
-DYNAMODB_TF: Final = Path(__file__).resolve().parents[2] / "infra" / "dynamodb.tf"
+INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
+
+DYNAMODB_TF: Final = INFRA / "dynamodb.tf"
+
+CHECKPOINTS_TF: Final = INFRA / "checkpoints.tf"
 
 _STRING: Final = re.compile(r'"([^"]*)"')
 
@@ -173,3 +178,11 @@ def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:
     assert _field(head, "hash_key") == MAIN_TABLE.partition_key.name
     assert _field(head, "range_key") == (None if sort_key is None else sort_key.name)
     assert _field(head, "ttl_attribute") == MAIN_TABLE.ttl_attribute
+
+
+def test_the_checkpoint_role_may_write_exactly_a_clean_head() -> None:
+    """The IAM attribute allowlist on the checkpoint role's PutItem is the clean head item, nothing more."""
+    allowed = set(_STRING.findall(_block(CHECKPOINTS_TF.read_text(), "clean_head_attributes", "[", "]")))
+    clean = head_item("t_a", "ws_1", StreamHead(seq=1, hash="0" * 64), "2026-12-09T00:00:00Z")
+
+    assert allowed == set(clean)

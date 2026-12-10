@@ -77,6 +77,20 @@ run "event_table_is_append_only_for_every_writer" {
   }
 
   assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      try(toset(statement.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]), toset([])) == toset(local.clean_head_attributes)
+      if contains(statement.Action, "dynamodb:PutItem")
+    ])
+    error_message = "Every PutItem the checkpoint role holds must be limited to the attributes of a clean head, so it cannot write an event item."
+  }
+
+  assert {
+    condition     = !contains(local.clean_head_attributes, "id") && !contains(local.clean_head_attributes, "prev_hash")
+    error_message = "A clean head carries no event attributes; the checkpoint role must not be able to write them."
+  }
+
+  assert {
     condition     = toset(local.event_writer_actions) == toset(["dynamodb:GetItem", "dynamodb:PutItem"])
     error_message = "The event writer actions changed; an append-only table needs only GetItem and PutItem."
   }

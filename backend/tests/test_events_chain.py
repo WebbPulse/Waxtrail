@@ -11,7 +11,7 @@ import pytest
 from boto3.dynamodb.conditions import Key
 from webbpulse.dynamodb import Repository
 
-from waxtrail.db import DIRTY_SHARD, TABLE
+from waxtrail.db import DIRTY_SHARD, TABLE, repository
 from waxtrail.domains.events.chain import GENESIS_HASH, verify
 from waxtrail.domains.events.schema import ValidatedEvent, validate_event
 from waxtrail.domains.events.store import (
@@ -299,3 +299,17 @@ def test_floats_too_large_to_round_trip_are_refused(
     assert result["status"] == "invalid"
     assert result["errors"][0]["code"] == "invalid_number"
     assert stored_events(table, "t_a") == []
+
+
+def test_an_existing_event_item_is_never_overwritten(table: Table) -> None:
+    """Every event put is conditional, so a head that lags its events cannot clobber one."""
+    settings = get_settings()
+    store = EventStore(repository(settings), get_keyring(), sleep=lambda _: None)
+    store.append_batch("t_a", [(0, validated())], received_at=datetime.now(UTC))
+    (original,) = stored_events(table, "t_a")
+    table.delete_item(Key={"PK": original["PK"], "SK": "HEAD"})
+
+    results = store.append_batch("t_a", [(0, validated())], received_at=datetime.now(UTC))
+
+    assert [result.status for result in results.values()] == ["stream_busy"]
+    assert stored_events(table, "t_a") == [original]
