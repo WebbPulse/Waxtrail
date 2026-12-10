@@ -75,7 +75,7 @@ if TYPE_CHECKING:
     from webbpulse.dynamodb import Item, Repository
 
     from waxtrail.domains.events.schema import ValidatedEvent
-    from waxtrail.keyring import TenantKeyring
+    from waxtrail.sealing import SealingKeyring
 
 CHUNK_SIZE: Final = 45
 """Events per transaction: two actions each plus the head and the dirty mark stay under DynamoDB's 100."""
@@ -430,7 +430,7 @@ class EventStore:
     def __init__(
         self,
         repository: Repository,
-        keyring: TenantKeyring,
+        keyring: SealingKeyring,
         *,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:

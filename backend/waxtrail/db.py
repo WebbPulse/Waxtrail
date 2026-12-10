@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Final
 from webbpulse.dynamodb import IndexSpec, KeyAttribute, Repository, TableSpec
 from webbpulse.identity.api_keys import API_KEY_TABLE
 from webbpulse.ratelimit import RATE_LIMIT_TABLE
+from webbpulse.tenancy.store import kek_store_table_spec
 
 if TYPE_CHECKING:
     from waxtrail.settings import Settings
@@ -133,12 +134,8 @@ RATE_LIMIT_TABLE_SPEC: Final = TableSpec(
 )
 """The `webbpulse.ratelimit` counter table."""
 
-KEYS_TABLE: Final = TableSpec(
-    logical_name="tenant-keys",
-    partition_key=KeyAttribute("pk"),
-    sort_key=KeyAttribute("sk"),
-)
-"""Each tenant's wrapped KEK, as `<tenant_id>#KEK` / `<version>`."""
+KEYS_TABLE: Final = kek_store_table_spec("tenant-keys")
+"""The shared `DynamoKekStore` table: each tenant's wrapped KEK as `<tenant_id>#KEK` / `0001`."""
 
 TABLES: Final = (MAIN_TABLE, API_KEY_TABLE, RATE_LIMIT_TABLE_SPEC, KEYS_TABLE)
 """Every table the API function reads or writes."""

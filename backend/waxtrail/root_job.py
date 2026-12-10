@@ -33,6 +33,7 @@ import boto3
 import rfc8785
 from botocore.exceptions import ClientError
 from pydantic import BaseModel, ConfigDict
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.checkpoint_job import (
     ALREADY_WRITTEN,
@@ -43,8 +44,8 @@ from waxtrail.checkpoint_job import (
     stream_prefix,
 )
 from waxtrail.domains.events.store import StreamHead, iso
-from waxtrail.keyring import TenantShreddedError, get_keyring
 from waxtrail.merkle import inclusion_proof, leaf_hash, tree_root, verify_inclusion
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
     from mypy_boto3_kms import KMSClient
     from mypy_boto3_s3 import S3Client
 
-    from waxtrail.keyring import TenantKeyring
+    from waxtrail.sealing import SealingKeyring
 
 ROOT_SCHEMA_VERSION: Final = 1
 """The version of the manifest's and the root statement's shape."""
@@ -464,7 +465,7 @@ class RootJob:
 
     def __init__(
         self,
-        keyring: TenantKeyring,
+        keyring: SealingKeyring,
         s3: S3Client,
         signer: RootSigner,
         *,
@@ -656,10 +657,12 @@ class RootJob:
         leaf = StreamLeaf(
             tenant_id=ref.tenant_id, organization_id=ref.organization_id, seq=ref.head.seq, hash=ref.head.hash
         )
-        sealed = self._s3.get_object(Bucket=self._bucket, Key=key)["Body"].read()
+        stored = self._s3.get_object(Bucket=self._bucket, Key=key)
         try:
-            body = json.loads(self._keyring.open_object(ref.tenant_id, sealed, object_key=key))
-        except TenantShreddedError:
+            body = json.loads(
+                self._keyring.open_object(ref.tenant_id, stored["Body"].read(), stored["Metadata"], object_key=key)
+            )
+        except OrgShredded:
             return leaf, True
         if not _matches(body, ref):
             msg = f"checkpoint {key} does not name the stream and head its key names."

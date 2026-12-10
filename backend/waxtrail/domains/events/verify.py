@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from urllib.parse import quote
 
 from boto3.dynamodb.conditions import Key
+from webbpulse.tenancy import OrgKeyMissing
 from webbpulse.tenancy.sealed import EnvelopeOpenFailed, InvalidEnvelope
 
 from waxtrail.domains.events.chain import GENESIS_HASH, BrokenChainError, verify
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
     from webbpulse.dynamodb import Repository
 
-    from waxtrail.keyring import TenantKeyring
+    from waxtrail.sealing import SealingKeyring
 
 VERIFY_PAGE_EVENTS: Final = 500
 """The most events one verification walks, so a long range stays inside the Lambda timeout."""
@@ -139,7 +140,7 @@ def checkpoint_prefix(tenant_id: str, organization_id: str) -> str:
 class S3Checkpoints:
     """Reads checkpoints from the Object Lock bucket, opening each under its tenant's KEK."""
 
-    def __init__(self, s3: S3Client, bucket: str, keyring: TenantKeyring) -> None:
+    def __init__(self, s3: S3Client, bucket: str, keyring: SealingKeyring) -> None:
         """Bind the reader to its bucket.
 
         Args:
@@ -226,10 +227,12 @@ class S3Checkpoints:
         Raises:
             UnreadableCheckpointError: When it does not open or names another stream.
         """
-        body = self._s3.get_object(Bucket=self._bucket, Key=key)["Body"].read()
+        stored = self._s3.get_object(Bucket=self._bucket, Key=key)
         try:
-            opened: object = json.loads(self._keyring.open_object(tenant_id, body, object_key=key))
-        except (EnvelopeOpenFailed, InvalidEnvelope, UnicodeDecodeError, ValueError) as error:
+            opened: object = json.loads(
+                self._keyring.open_object(tenant_id, stored["Body"].read(), stored["Metadata"], object_key=key)
+            )
+        except (OrgKeyMissing, EnvelopeOpenFailed, InvalidEnvelope, UnicodeDecodeError, ValueError) as error:
             raise UnreadableCheckpointError(seq) from error
         if not isinstance(opened, dict):
             raise UnreadableCheckpointError(seq)
@@ -349,7 +352,7 @@ class ChainVerifier:
     def __init__(
         self,
         repository: Repository,
-        keyring: TenantKeyring,
+        keyring: SealingKeyring,
         checkpoints: CheckpointSource | None,
         *,
         page_size: int = VERIFY_PAGE_EVENTS,
@@ -382,7 +385,7 @@ class ChainVerifier:
             The verification, with `next_from_seq` set when the range runs past one page.
 
         Raises:
-            TenantShreddedError: When the tenant was shredded, so nothing of it can be opened.
+            OrgShredded: When the tenant was shredded, so nothing of it can be opened.
         """
         head = read_head(self._repo, tenant_id, organization_id)
         last = head.seq if to_seq is None else min(to_seq, head.seq)
