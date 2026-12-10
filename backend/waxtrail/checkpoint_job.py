@@ -6,9 +6,9 @@ index shard by shard and, for each stream head that moved since its last checkpo
 1. reads the head consistently and builds the checkpoint: the stream, its last sequence
    and hash, and when it was anchored;
 2. seals it under the tenant's KEK, creating the KEK if the tenant has none yet;
-3. writes it to `checkpoints/<tenant>/<org>/<seq>.json` in the bucket, whose default
-   retention is compliance-mode Object Lock, so nobody, the root user included, can
-   change or delete it before retention ends;
+3. writes it to `checkpoints/<tenant>/<org>/<seq>-<hash>.json` in the bucket, only if no
+   object holds that key yet, where compliance-mode Object Lock retention means nobody,
+   the root user included, can change or delete it before retention ends;
 4. clears the head's dirty mark with a put conditioned on the head not having moved.
 
 A head that moved again in between keeps its dirty mark and is anchored on the next run.
@@ -20,10 +20,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
+from urllib.parse import quote
 
 import boto3
 import rfc8785
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed
 
 from waxtrail.db import DIRTY, DIRTY_SHARD, DIRTY_SHARDS, repository
@@ -59,18 +61,28 @@ class CheckpointRun:
     moved: int = 0
 
 
-def checkpoint_key(tenant_id: str, organization_id: str, seq: int) -> str:
-    """Build a checkpoint's object key.
+ALREADY_WRITTEN: Final = "PreconditionFailed"
+"""The S3 error code for a conditional write onto a key that already holds an object."""
+
+
+def checkpoint_key(tenant_id: str, organization_id: str, head: StreamHead) -> str:
+    """Build a checkpoint's object key, distinct for every stream and every head it anchors.
+
+    Tenant and organization are percent-encoded, so an id holding a slash cannot make two
+    streams share a prefix, and the head's hash is part of the key, so two different heads
+    at one sequence never share an object.
 
     Args:
         tenant_id: The tenant.
         organization_id: The organization.
-        seq: The sequence the checkpoint anchors.
+        head: The head the checkpoint anchors.
 
     Returns:
-        `checkpoints/<tenant>/<org>/<seq, 20 digits>.json`.
+        `checkpoints/<tenant>/<org>/<seq, 20 digits>-<hash>.json`.
     """
-    return f"checkpoints/{tenant_id}/{organization_id}/{seq:020d}.json"
+    tenant = quote(tenant_id, safe="")
+    organization = quote(organization_id, safe="")
+    return f"checkpoints/{tenant}/{organization}/{head.seq:020d}-{head.hash}.json"
 
 
 def checkpoint_body(tenant_id: str, organization_id: str, head: StreamHead, anchored_at: datetime) -> bytes:
@@ -160,15 +172,20 @@ class Checkpointer:
         tenant_id = str(item["tenant_id"])
         organization_id = str(item["organization_id"])
         head = StreamHead(seq=int(str(item["seq"])), hash=str(item["hash"]))
-        object_key = checkpoint_key(tenant_id, organization_id, head.seq)
+        object_key = checkpoint_key(tenant_id, organization_id, head)
         body = checkpoint_body(tenant_id, organization_id, head, self._now())
-        self._s3.put_object(
-            Bucket=self._bucket,
-            Key=object_key,
-            Body=self._keyring.seal_object(tenant_id, body, object_key=object_key),
-            ContentType="application/octet-stream",
-            ChecksumAlgorithm="SHA256",
-        )
+        try:
+            self._s3.put_object(
+                Bucket=self._bucket,
+                Key=object_key,
+                Body=self._keyring.seal_object(tenant_id, body, object_key=object_key),
+                ContentType="application/octet-stream",
+                ChecksumAlgorithm="SHA256",
+                IfNoneMatch="*",
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") != ALREADY_WRITTEN:
+                raise
         clean = head_item(tenant_id, organization_id, head, str(item["updated_at"]))
         try:
             self._events.put(clean, condition=Attr("seq").eq(head.seq) & Attr("hash").eq(head.hash))

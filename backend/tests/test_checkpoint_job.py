@@ -12,7 +12,7 @@ from webbpulse.dynamodb import Repository
 
 from waxtrail.checkpoint_job import Checkpointer, checkpoint_key, handler
 from waxtrail.db import DIRTY_SHARD, TABLE
-from waxtrail.domains.events.store import read_head
+from waxtrail.domains.events.store import StreamHead, read_head
 from waxtrail.keyring import get_keyring
 from waxtrail.settings import get_settings, reset_settings_cache
 
@@ -88,7 +88,7 @@ def test_moved_heads_are_sealed_locked_and_marked_clean(client: TestClient, s3: 
     assert (run.anchored, run.moved) == (2, 0)
     for tenant_id, seq in (("t_a", 2), ("t_b", 1)):
         stream = read_head(events(), tenant_id, "ws_1")
-        key = checkpoint_key(tenant_id, "ws_1", seq)
+        key = checkpoint_key(tenant_id, "ws_1", stream)
         stored = s3.get_object(Bucket=BUCKET, Key=key)
         assert stored["ObjectLockMode"] == "COMPLIANCE"
         sealed = stored["Body"].read()
@@ -103,7 +103,7 @@ def test_a_locked_checkpoint_cannot_be_deleted(client: TestClient, s3: S3Client)
     """Compliance retention refuses deleting the checkpoint's version, for every principal."""
     post(client, bearer("t_a"), [make_event()])
     Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
-    key = checkpoint_key("t_a", "ws_1", 1)
+    key = checkpoint_key("t_a", "ws_1", read_head(events(), "t_a", "ws_1"))
     version = s3.head_object(Bucket=BUCKET, Key=key)["VersionId"]
 
     with pytest.raises(ClientError, match="AccessDenied"):
@@ -116,12 +116,14 @@ def test_a_clean_stream_is_not_anchored_again(client: TestClient, s3: S3Client) 
     post(client, headers, [make_event()])
     checkpointer = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET)
     checkpointer.run()
+    first = read_head(events(), "t_a", "ws_1")
 
     assert checkpointer.run().anchored == 0
     post(client, headers, [make_event()])
     assert checkpointer.run().anchored == 1
+    second = read_head(events(), "t_a", "ws_1")
     keys = [item.get("Key") for item in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])]
-    assert keys == [checkpoint_key("t_a", "ws_1", 1), checkpoint_key("t_a", "ws_1", 2)]
+    assert keys == [checkpoint_key("t_a", "ws_1", first), checkpoint_key("t_a", "ws_1", second)]
 
 
 class MovingS3:
@@ -180,3 +182,34 @@ def test_the_handler_refuses_to_run_without_a_bucket() -> None:
     """A missing bucket is a deployment error, not a silent no-op."""
     with pytest.raises(RuntimeError, match="CHECKPOINT_BUCKET"):
         handler({}, None)
+
+
+def test_checkpoint_keys_never_collide() -> None:
+    """Different heads at one sequence, and ids holding slashes, all get their own key."""
+    one = StreamHead(seq=1, hash="a" * 64)
+    other = StreamHead(seq=1, hash="b" * 64)
+
+    keys = {
+        checkpoint_key("t_a", "ws_1", one),
+        checkpoint_key("t_a", "ws_1", other),
+        checkpoint_key("t_a", "ws_1/00000000000000000001", one),
+        checkpoint_key("t_a/ws_1", "00000000000000000001", one),
+    }
+
+    assert len(keys) == 4
+    assert checkpoint_key("t_a", "ws/1", one) == f"checkpoints/t_a/ws%2F1/00000000000000000001-{'a' * 64}.json"
+
+
+def test_an_existing_checkpoint_is_never_overwritten(client: TestClient, s3: S3Client) -> None:
+    """The write is conditional, so a re-run over an already anchored head leaves the first object current."""
+    post(client, bearer("t_a"), [make_event()])
+    stream = read_head(events(), "t_a", "ws_1")
+    key = checkpoint_key("t_a", "ws_1", stream)
+    s3.put_object(Bucket=BUCKET, Key=key, Body=b"first")
+
+    run = Checkpointer(events(), get_keyring(), s3, bucket=BUCKET).run()
+
+    assert run.anchored == 1
+    assert s3.get_object(Bucket=BUCKET, Key=key)["Body"].read() == b"first"
+    assert len(s3.list_object_versions(Bucket=BUCKET, Prefix=key).get("Versions", [])) == 1
+    assert DIRTY_SHARD not in head("t_a")
