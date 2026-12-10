@@ -51,9 +51,9 @@ def _api_keys_routers() -> Sequence[APIRouter]:
     Returns:
         The API keys domain's routers.
     """
-    from waxtrail.domains.api_keys.router import router  # noqa: PLC0415
+    from waxtrail.domains.api_keys.router import build_router  # noqa: PLC0415
 
-    return [router]
+    return [build_router()]
 
 
 DOMAINS: Final = composition.DomainRegistry(

@@ -1,4 +1,4 @@
-"""`/v1/api-keys` end to end over moto: minting, listing, revoking, isolation and audit."""
+"""`/v1/api-keys` end to end over moto: minting, listing, rotating, revoking, isolation and audit."""
 
 from __future__ import annotations
 
@@ -7,12 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
-from fastapi import FastAPI
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, hash_key, mint
 
 from waxtrail.db import repository
 from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID
-from waxtrail.domains.events.router import event_store
 from waxtrail.domains.events.store import BUSY, EVENT_PURPOSE, EventStore, event_bindings, open_record, stream_pk
 from waxtrail.keyring import get_keyring
 from waxtrail.settings import get_settings
@@ -129,7 +127,7 @@ def test_minted_key_authenticates_ingest(client: TestClient, admin: dict[str, st
     created = create(client, admin)
 
     assert created.status_code == 201
-    response = ingest(client, created.json()["key"])
+    response = ingest(client, created.json()["secret"])
     assert response.status_code == 200
     assert response.json()["results"][0]["status"] == "created"
 
@@ -137,27 +135,27 @@ def test_minted_key_authenticates_ingest(client: TestClient, admin: dict[str, st
 def test_revoked_key_gets_401_on_its_next_use(client: TestClient, admin: dict[str, str]) -> None:
     """Revocation takes effect on the very next request."""
     created = create(client, admin).json()
-    assert ingest(client, created["key"]).status_code == 200
+    assert ingest(client, created["secret"]).status_code == 200
 
-    revoked = client.delete(f"/v1/api-keys/{created['id']}", headers=admin)
+    revoked = client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin)
 
     assert revoked.status_code == 204
-    assert ingest(client, created["key"]).status_code == 401
+    assert ingest(client, created["secret"]).status_code == 401
 
 
 def test_plaintext_is_returned_once_and_only_its_hash_is_stored(client: TestClient, admin: dict[str, str]) -> None:
     """The create response carries the plaintext; the listing and the table never do."""
     created = create(client, admin).json()
-    plaintext: str = created["key"]
+    plaintext: str = created["secret"]
 
     listing = client.get("/v1/api-keys", headers=admin)
 
     assert plaintext not in listing.text
     assert hash_key(plaintext) not in listing.text
-    assert {"key"} & set(listing.json()["keys"][0]) == set()
+    assert {"secret", "key_hash"} & set(listing.json()[0]) == set()
     item = repository(get_settings(), API_KEYS_TABLE).table.get_item(Key={"key_hash": hash_key(plaintext)}).get("Item")
     assert item is not None
-    assert item["key_id"] == created["id"]
+    assert item["key_id"] == created["key_id"]
     assert plaintext not in repr(item)
     assert plaintext.startswith(created["prefix"])
     assert len(created["prefix"]) < len(plaintext)
@@ -169,58 +167,60 @@ def test_listing_shows_only_the_callers_tenant(client: TestClient, admin: dict[s
     other_admin = bearer("t_b")
     theirs = create(client, other_admin).json()
 
-    listed = {key["id"] for key in client.get("/v1/api-keys", headers=admin).json()["keys"]}
+    listed = {key["key_id"] for key in client.get("/v1/api-keys", headers=admin).json()}
 
-    assert mine["id"] in listed
-    assert theirs["id"] not in listed
+    assert mine["key_id"] in listed
+    assert theirs["key_id"] not in listed
 
 
 def test_tenant_cannot_revoke_another_tenants_key(client: TestClient, admin: dict[str, str]) -> None:
     """A key id from another tenant is 404, and that key keeps working."""
     theirs = create(client, bearer("t_b")).json()
 
-    response = client.delete(f"/v1/api-keys/{theirs['id']}", headers=admin)
+    response = client.delete(f"/v1/api-keys/{theirs['key_id']}", headers=admin)
 
     assert response.status_code == 404
-    assert ingest(client, theirs["key"]).status_code == 200
+    assert ingest(client, theirs["secret"]).status_code == 200
 
 
 def test_revoking_twice_or_an_unknown_id_is_404(client: TestClient, admin: dict[str, str]) -> None:
     """Only a live key of the caller's tenant can be revoked."""
     created = create(client, admin).json()
-    assert client.delete(f"/v1/api-keys/{created['id']}", headers=admin).status_code == 204
+    assert client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin).status_code == 204
 
-    assert client.delete(f"/v1/api-keys/{created['id']}", headers=admin).status_code == 404
+    assert client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin).status_code == 404
     assert client.delete("/v1/api-keys/nope", headers=admin).status_code == 404
 
 
 def test_listing_marks_revoked_keys(client: TestClient, admin: dict[str, str]) -> None:
     """A revoked key stays listed, with when it was revoked."""
     created = create(client, admin).json()
-    client.delete(f"/v1/api-keys/{created['id']}", headers=admin)
+    client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin)
 
-    listed = {key["id"]: key for key in client.get("/v1/api-keys", headers=admin).json()["keys"]}
+    listed = {key["key_id"]: key for key in client.get("/v1/api-keys", headers=admin).json()}
 
-    assert listed[created["id"]]["revoked_at"]
+    assert listed[created["key_id"]]["revoked_at"]
 
 
 def test_every_route_needs_a_key(client: TestClient, table: Table) -> None:
-    """No credential is 401 on all three routes."""
+    """No credential is 401 on every route."""
     _ = table
 
     assert client.get("/v1/api-keys").status_code == 401
     assert client.post("/v1/api-keys", json={"name": "x", "scopes": ["events:write"]}).status_code == 401
     assert client.delete("/v1/api-keys/abc").status_code == 401
+    assert client.post("/v1/api-keys/abc/rotate").status_code == 401
 
 
 def test_every_route_needs_the_admin_scope(client: TestClient, table: Table) -> None:
-    """A key without `org:manage` is 403 on all three routes."""
+    """A key without `org:manage` is 403 on every route."""
     _ = table
     writer = bearer("t_a", ("events:write",))
 
     assert client.get("/v1/api-keys", headers=writer).status_code == 403
     assert create(client, writer).status_code == 403
     assert client.delete("/v1/api-keys/abc", headers=writer).status_code == 403
+    assert client.post("/v1/api-keys/abc/rotate", headers=writer).status_code == 403
 
 
 def test_minted_key_cannot_exceed_its_minters_scopes(client: TestClient, table: Table) -> None:
@@ -254,34 +254,46 @@ def test_create_and_revoke_are_recorded_in_the_tenants_stream(
 ) -> None:
     """Each change lands as a chained event in the tenant's own stream, never another's."""
     created = create(client, admin, ("events:write", "events:read")).json()
-    client.delete(f"/v1/api-keys/{created['id']}", headers=admin)
+    client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin)
 
     events = key_events(table, "t_a")
 
     assert [event["action"] for event in events] == ["waxtrail.api_key.created", "waxtrail.api_key.revoked"]
-    assert all(event["target"] == {"type": "api_key", "id": created["id"], "label": "ingest"} for event in events)
+    assert all(event["target"] == {"type": "api_key", "id": created["key_id"], "label": "ingest"} for event in events)
     assert events[0]["payload"] == {"scopes": ["events:read", "events:write"], "expires_at": None}
     assert events[0]["actor"]["kind"] == "api_key"
-    assert created["key"] not in repr(events)
+    assert created["secret"] not in repr(events)
     assert key_events(table, "t_b") == []
 
 
-class BusyEventStore(EventStore):
-    """An event store whose every stream is too contended to append to."""
+def test_rotation_replaces_the_key_and_is_recorded(client: TestClient, table: Table, admin: dict[str, str]) -> None:
+    """A rotated key stops working at once, its replacement ingests, and both are audited."""
+    old = create(client, admin).json()
 
-    def __init__(self) -> None:
-        """Hold nothing: no append ever reaches a table."""
+    rotated = client.post(f"/v1/api-keys/{old['key_id']}/rotate", headers=admin)
 
-    def append_batch(
-        self,
-        tenant_id: str,
-        events: Sequence[tuple[int, ValidatedEvent]],
-        *,
-        received_at: datetime,
+    assert rotated.status_code == 201
+    new = rotated.json()
+    assert ingest(client, old["secret"]).status_code == 401
+    assert ingest(client, new["secret"]).status_code == 200
+    actions = [(event["action"], event["target"]["id"]) for event in key_events(table, "t_a")]
+    assert actions == [("waxtrail.api_key.created", old["key_id"]), ("waxtrail.api_key.rotated", new["key_id"])]
+    assert key_events(table, "t_a")[1]["payload"]["replaces"] == old["key_id"]
+
+
+def test_unrecorded_change_is_not_made(
+    client: TestClient, admin: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the audit event cannot be stored, no key is minted and none is revoked."""
+    live = create(client, admin).json()
+
+    def busy(
+        self: EventStore, tenant_id: str, events: Sequence[tuple[int, ValidatedEvent]], *, received_at: datetime
     ) -> dict[int, WriteResult]:
-        """Answer `stream_busy` for every event.
+        """Answer `stream_busy` for every event, as a contended stream does.
 
         Args:
+            self: The store, unused.
             tenant_id: The tenant, unused.
             events: The events, by request index.
             received_at: The arrival time, unused.
@@ -289,23 +301,17 @@ class BusyEventStore(EventStore):
         Returns:
             `BUSY` for every index.
         """
-        _ = (tenant_id, received_at)
+        _ = (self, tenant_id, received_at)
         return {index: BUSY for index, _event in events}
 
-
-def test_unrecorded_change_is_not_made(client: TestClient, admin: dict[str, str]) -> None:
-    """When the audit event cannot be stored, no key is minted and none is revoked."""
-    live = create(client, admin).json()
-    app = client.app
-    assert isinstance(app, FastAPI)
-    app.dependency_overrides[event_store] = BusyEventStore
+    monkeypatch.setattr(EventStore, "append_batch", busy)
 
     minted = create(client, admin)
-    revoked = client.delete(f"/v1/api-keys/{live['id']}", headers=admin)
+    revoked = client.delete(f"/v1/api-keys/{live['key_id']}", headers=admin)
 
-    app.dependency_overrides.clear()
+    monkeypatch.undo()
     assert minted.status_code == 503
     assert minted.headers["Retry-After"] == "1"
     assert revoked.status_code == 503
     assert len(key_store().list_for_tenant("t_a")) == 2
-    assert ingest(client, live["key"]).status_code == 200
+    assert ingest(client, live["secret"]).status_code == 200

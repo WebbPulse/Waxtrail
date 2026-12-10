@@ -11,9 +11,13 @@ module "api" {
   default_integration = null
 
   routes = {
-    "GET /health"     = { integration = "api" }
-    "GET /"           = { integration = "api" }
-    "POST /v1/events" = { integration = "api" }
+    "GET /health"                       = { integration = "api" }
+    "GET /"                             = { integration = "api" }
+    "POST /v1/events"                   = { integration = "api" }
+    "POST /v1/api-keys"                 = { integration = "api" }
+    "GET /v1/api-keys"                  = { integration = "api" }
+    "DELETE /v1/api-keys/{key_id}"      = { integration = "api" }
+    "POST /v1/api-keys/{key_id}/rotate" = { integration = "api" }
   }
 
   throttling_burst_limit = 200
