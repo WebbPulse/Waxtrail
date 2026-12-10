@@ -123,37 +123,40 @@ jobs:
             echo "| \`${ALIAS}\` | ${VERSION} | \`s3://${BUCKET}/${KEY}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publish the zip to the checkpoint function
+      - name: Publish the zip to the scheduled job functions
         env:
-          FUNCTION_NAME: waxtrail-${{ needs.target.outputs.environment }}-checkpoint
+          ENVIRONMENT: ${{ needs.target.outputs.environment }}
           BUCKET: ${{ needs.zip.outputs.s3-bucket }}
           KEY: ${{ needs.zip.outputs.s3-key }}
           OBJECT_VERSION: ${{ needs.zip.outputs.s3-object-version }}
         run: |
           set -euo pipefail
-          GET_ERR=$(mktemp)
-          if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then
-            if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$GET_ERR"; then
-              echo "::warning::${FUNCTION_NAME} is not provisioned yet, or the deploy role does not yet carry its deploy policy. Nothing is published; Terraform creates it from the bootstrap zip, and the next deploy publishes."
-              exit 0
-            fi
-            cat "$GET_ERR" >&2
-            exit 1
-          fi
           VERSION_ARGS=()
           if [ -n "$OBJECT_VERSION" ]; then
             VERSION_ARGS=(--s3-object-version "$OBJECT_VERSION")
           fi
-          aws lambda update-function-code --function-name "$FUNCTION_NAME" \
-            --s3-bucket "$BUCKET" --s3-key "$KEY" "${VERSION_ARGS[@]}" > /dev/null
-          aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
-          echo "${FUNCTION_NAME} -> s3://${BUCKET}/${KEY}"
-          {
-            echo ""
-            echo "### ${FUNCTION_NAME}"
-            echo ""
-            echo "Runs \`s3://${BUCKET}/${KEY}\`."
-          } >> "$GITHUB_STEP_SUMMARY"
+          for JOB in checkpoint daily-root; do
+            FUNCTION_NAME="waxtrail-${ENVIRONMENT}-${JOB}"
+            GET_ERR=$(mktemp)
+            if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then
+              if grep -q -E "ResourceNotFoundException|AccessDeniedException" "$GET_ERR"; then
+                echo "::warning::${FUNCTION_NAME} is not provisioned yet, or the deploy role does not yet carry its deploy policy. Nothing is published; Terraform creates it from the bootstrap zip, and the next deploy publishes."
+                continue
+              fi
+              cat "$GET_ERR" >&2
+              exit 1
+            fi
+            aws lambda update-function-code --function-name "$FUNCTION_NAME" \
+              --s3-bucket "$BUCKET" --s3-key "$KEY" "${VERSION_ARGS[@]}" > /dev/null
+            aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
+            echo "${FUNCTION_NAME} -> s3://${BUCKET}/${KEY}"
+            {
+              echo ""
+              echo "### ${FUNCTION_NAME}"
+              echo ""
+              echo "Runs \`s3://${BUCKET}/${KEY}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Smoke the live alias with GET /health
         env:

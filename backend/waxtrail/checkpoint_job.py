@@ -25,7 +25,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import boto3
 import rfc8785
@@ -85,6 +85,27 @@ class CheckpointRun:
 ALREADY_WRITTEN: Final = "PreconditionFailed"
 """The S3 error code for a conditional write onto a key that already holds an object."""
 
+CHECKPOINT_PREFIX: Final = "checkpoints/"
+"""The prefix every checkpoint object key starts with."""
+
+HASH_HEX_LENGTH: Final = 64
+"""The length of a head hash in hex."""
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointRef:
+    """What a checkpoint's object key says it anchors.
+
+    Attributes:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        head: The head it anchors.
+    """
+
+    tenant_id: str
+    organization_id: str
+    head: StreamHead
+
 
 def checkpoint_key(tenant_id: str, organization_id: str, head: StreamHead) -> str:
     """Build a checkpoint's object key, distinct for every stream and every head it anchors.
@@ -103,7 +124,46 @@ def checkpoint_key(tenant_id: str, organization_id: str, head: StreamHead) -> st
     """
     tenant = quote(tenant_id, safe="")
     organization = quote(organization_id, safe="")
-    return f"checkpoints/{tenant}/{organization}/{head.seq:020d}-{head.hash}.json"
+    return f"{CHECKPOINT_PREFIX}{tenant}/{organization}/{head.seq:020d}-{head.hash}.json"
+
+
+def stream_prefix(tenant_id: str, organization_id: str) -> str:
+    """Build the key prefix every checkpoint of one stream shares.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+
+    Returns:
+        `checkpoints/<tenant>/<org>/`, percent-encoded as `checkpoint_key` encodes it.
+    """
+    return f"{CHECKPOINT_PREFIX}{quote(tenant_id, safe='')}/{quote(organization_id, safe='')}/"
+
+
+def parse_checkpoint_key(key: str) -> CheckpointRef:
+    """Read the stream and head back out of a checkpoint's object key.
+
+    Args:
+        key: A key `checkpoint_key` built.
+
+    Returns:
+        The tenant, organization and head the key names.
+
+    Raises:
+        ValueError: When the key is not a checkpoint key.
+    """
+    tenant, _, rest = key.removeprefix(CHECKPOINT_PREFIX).partition("/")
+    organization, _, name = rest.partition("/")
+    seq, _, digest = name.removesuffix(".json").partition("-")
+    if not seq.isdigit():
+        msg = f"{key!r} is not a checkpoint key."
+        raise ValueError(msg)
+    head = StreamHead(seq=int(seq), hash=digest)
+    ref = CheckpointRef(tenant_id=unquote(tenant), organization_id=unquote(organization), head=head)
+    if len(digest) != HASH_HEX_LENGTH or checkpoint_key(ref.tenant_id, ref.organization_id, head) != key:
+        msg = f"{key!r} is not a checkpoint key."
+        raise ValueError(msg)
+    return ref
 
 
 def checkpoint_body(tenant_id: str, organization_id: str, head: StreamHead, anchored_at: datetime) -> bytes:
