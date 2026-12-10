@@ -64,6 +64,12 @@ _LENGTH_ERRORS: Final = frozenset({"string_too_long", "too_long"})
 _REDACTION: Final = Redaction()
 """The same default scrubbing `webbpulse.audit` applies to its own payloads."""
 
+INVALID_STRING: Final = "invalid_string"
+"""The error code for a string, or object key, holding an unpaired UTF-16 surrogate."""
+
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+"""Any surrogate code point left after JSON decoding, which pairs every valid surrogate pair."""
+
 INVALID_NUMBER: Final = "invalid_number"
 """The error code for a JSON number that cannot be stored or hashed exactly."""
 
@@ -330,6 +336,42 @@ def _number_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[Event
     return []
 
 
+def _string_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[EventError]:
+    """Find every string or key in a decoded event that is not valid Unicode text.
+
+    JSON may escape a lone surrogate, which decodes to a string UTF-8 cannot encode, so it
+    could be neither measured, hashed nor stored.
+
+    Args:
+        value: A decoded JSON value.
+        loc: Where `value` sits in the event.
+
+    Returns:
+        An `invalid_string` error at each such string or key.
+    """
+    error = EventError(loc=loc, code=INVALID_STRING, msg="A string must not contain an unpaired surrogate.")
+    if isinstance(value, str):
+        return [error] if _SURROGATE.search(value) else []
+    if isinstance(value, dict):
+        errors: list[EventError] = []
+        for key, item in value.items():
+            name = str(key)
+            if _SURROGATE.search(name):
+                errors.append(
+                    EventError(
+                        loc=(*loc, name.encode("utf-8", "backslashreplace").decode()),
+                        code=INVALID_STRING,
+                        msg=error.msg,
+                    )
+                )
+                continue
+            errors.extend(_string_errors(item, (*loc, name)))
+        return errors
+    if isinstance(value, list):
+        return [found for index, item in enumerate(value) for found in _string_errors(item, (*loc, index))]
+    return []
+
+
 def _kind_warnings(event: EventIn) -> tuple[EventError, ...]:
     """Note every actor kind outside `KNOWN_ACTOR_KINDS`.
 
@@ -349,6 +391,20 @@ def _kind_warnings(event: EventIn) -> tuple[EventError, ...]:
     )
 
 
+def _unreadable(raw: object) -> list[EventError]:
+    """Find what stops an event being validated at all: not an object, or text that is not Unicode.
+
+    Args:
+        raw: The decoded JSON value submitted at one index of the batch.
+
+    Returns:
+        The errors, empty when the event can be validated field by field.
+    """
+    if not isinstance(raw, dict):
+        return [EventError(loc=(), code="model_type", msg="An event must be a JSON object.")]
+    return _string_errors(raw)
+
+
 def validate_event(raw: object, *, received_at: datetime) -> ValidatedEvent | list[EventError]:
     """Validate one submitted event against wire v1.
 
@@ -359,8 +415,9 @@ def validate_event(raw: object, *, received_at: datetime) -> ValidatedEvent | li
     Returns:
         The accepted event, or every error found in it.
     """
-    if not isinstance(raw, dict):
-        return [EventError(loc=(), code="model_type", msg="An event must be a JSON object.")]
+    unreadable = _unreadable(raw)
+    if unreadable or not isinstance(raw, dict):
+        return unreadable
     event_object: dict[str, object] = {str(key): value for key, value in raw.items()}
     errors = _size_errors(event_object) + _number_errors(event_object)
     try:

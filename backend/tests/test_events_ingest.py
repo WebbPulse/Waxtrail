@@ -599,3 +599,49 @@ def test_numbers_at_dynamodb_limits_are_stored(client: TestClient, table: Table,
 
     assert post(client, headers, [make_event(payload=payload)]).json()["results"][0]["status"] == "created"
     assert len(stream_items(table, "t_a")) == 1
+
+
+@pytest.mark.parametrize(
+    ("fragment", "loc"),
+    [
+        (b'"reason": "bad \\ud800 text"', ["reason"]),
+        (b'"payload": {"k": ["ok", "\\udfff"]}', ["payload", "k", 1]),
+        (b'"payload": {"\\ud83d": 1}', ["payload", "\\ud83d"]),
+    ],
+)
+def test_an_unpaired_surrogate_is_invalid_not_a_server_error(
+    client: TestClient, table: Table, headers: dict[str, str], fragment: bytes, loc: list[object]
+) -> None:
+    """A lone surrogate fails its own event with `invalid_string`; a batch of only that answers 422."""
+    good = make_event()
+    body = (
+        b'{"events": [{"organization_id": "ws_1", "action": "issue.updated", "occurred_at": "'
+        + good["occurred_at"].encode()
+        + b'", "actor": {"id": "u"}, '
+        + fragment
+        + b"}]}"
+    )
+
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.status_code == 422
+    (result,) = response.json()["results"]
+    assert result["errors"] == [
+        {"loc": loc, "code": "invalid_string", "msg": "A string must not contain an unpaired surrogate."}
+    ]
+    assert stream_items(table, "t_a") == []
+
+
+def test_a_paired_surrogate_escape_is_ordinary_text(client: TestClient, table: Table, headers: dict[str, str]) -> None:
+    """An escaped surrogate pair decodes to one character and is stored."""
+    good = make_event()
+    body = (
+        b'{"events": [{"organization_id": "ws_1", "action": "issue.updated", "occurred_at": "'
+        + good["occurred_at"].encode()
+        + b'", "actor": {"id": "u"}, "reason": "ok \\ud83d\\ude00"}]}'
+    )
+
+    response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
+
+    assert response.json()["results"][0]["status"] == "created"
+    assert opened(stream_items(table, "t_a")[0])["reason"] == "ok \U0001f600"
