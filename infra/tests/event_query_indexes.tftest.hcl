@@ -1,0 +1,107 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+variables {
+  environment               = "staging"
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "event_queries_have_one_index_per_filter" {
+  command = plan
+
+  assert {
+    condition = {
+      for index in local.main_table_global_secondary_indexes : index.name => index.hash_key
+      if startswith(index.name, "by_") && index.name != "by_correlation"
+      } == {
+      by_organization = "organization_pk"
+      by_actor        = "actor_pk"
+      by_action       = "action_pk"
+      by_target       = "target_pk"
+    }
+    error_message = "GET /v1/events needs exactly one index per filter: organization, actor, action and target."
+  }
+
+  assert {
+    condition = alltrue([
+      for index in local.main_table_global_secondary_indexes :
+      index.range_key == "event_time" && index.projection_type == "INCLUDE" && contains(index.non_key_attributes, "seq")
+      if contains(["by_organization", "by_actor", "by_action", "by_target"], index.name)
+    ])
+    error_message = "Each query index must sort newest-first by event_time and project seq, so a result can be verified."
+  }
+
+  assert {
+    condition = alltrue([
+      for index in local.main_table_global_secondary_indexes :
+      try(index.read_capacity, null) == null && try(index.write_capacity, null) == null
+    ])
+    error_message = "Indexes stay on-demand: none may set provisioned read or write capacity."
+  }
+
+  assert {
+    condition = toset([for index in local.main_table_global_secondary_indexes : index.name]) == toset([
+      "by_correlation", "by_organization", "by_actor", "by_action", "by_target", "dirty",
+    ])
+    error_message = "The event table keeps its correlation and dirty indexes alongside the query indexes."
+  }
+}

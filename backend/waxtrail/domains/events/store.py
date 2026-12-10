@@ -52,12 +52,17 @@ from botocore.exceptions import BotoCoreError, ClientError
 from webbpulse.dynamodb import TransactionCanceled, new_ulid
 
 from waxtrail.db import (
+    ACTION_PK,
+    ACTOR_PK,
     CORRELATION_PK,
     CORRELATION_SK,
     DIRTY,
     DIRTY_SHARD,
     DIRTY_SHARDS,
     DIRTY_SINCE,
+    EVENT_TIME,
+    ORGANIZATION_PK,
+    TARGET_PK,
     TTL_ATTRIBUTE,
 )
 from waxtrail.domains.events.chain import GENESIS_HASH, HASHED_FIELDS, link
@@ -934,6 +939,107 @@ def _with(value: JsonValue, path: Sequence[str], field: JsonValue) -> JsonValue:
     return {**value, head: _with(value[head], rest, field)}
 
 
+def organization_partition(tenant_id: str, organization_id: str) -> str:
+    """Build the `by_organization` partition key of one organization.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+
+    Returns:
+        `O#<tenant>#<org>`.
+    """
+    return f"O#{tenant_id}#{organization_id}"
+
+
+def actor_partition(tenant_id: str, organization_id: str, actor_id: str) -> str:
+    """Build the `by_actor` partition key of one actor in one organization.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        actor_id: The actor's id.
+
+    Returns:
+        `A#<tenant>#<org>#<actor_id>`.
+    """
+    return f"A#{tenant_id}#{organization_id}#{actor_id}"
+
+
+def action_partition(tenant_id: str, organization_id: str, action: str) -> str:
+    """Build the `by_action` partition key of one action in one organization.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        action: The action name.
+
+    Returns:
+        `X#<tenant>#<org>#<action>`.
+    """
+    return f"X#{tenant_id}#{organization_id}#{action}"
+
+
+def target_partition(tenant_id: str, organization_id: str, target_type: str, target_id: str) -> str:
+    """Build the `by_target` partition key of one target in one organization.
+
+    A target type never holds `#`, so the type and id cannot run into each other.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        target_type: The target's type.
+        target_id: The target's id.
+
+    Returns:
+        `G#<tenant>#<org>#<target_type>#<target_id>`.
+    """
+    return f"G#{tenant_id}#{organization_id}#{target_type}#{target_id}"
+
+
+def event_time(occurred_at: str, event_id: str) -> str:
+    """Build the query indexes' sort key, which orders events by when they happened.
+
+    Args:
+        occurred_at: The event's stored `occurred_at`.
+        event_id: The event's id, which breaks ties.
+
+    Returns:
+        `<occurred_at>#<id>`.
+    """
+    return f"{occurred_at}#{event_id}"
+
+
+def query_keys(
+    tenant_id: str,
+    organization_id: str,
+    *,
+    actor_id: str,
+    action: str,
+    target: tuple[str, str] | None,
+) -> dict[str, str]:
+    """Build an event's query index keys.
+
+    Args:
+        tenant_id: The tenant.
+        organization_id: The organization.
+        actor_id: The actor's id.
+        action: The action name.
+        target: The target's type and id, or None when the event has no target.
+
+    Returns:
+        The partition key of every query index the event belongs to.
+    """
+    keys = {
+        ORGANIZATION_PK: organization_partition(tenant_id, organization_id),
+        ACTOR_PK: actor_partition(tenant_id, organization_id, actor_id),
+        ACTION_PK: action_partition(tenant_id, organization_id, action),
+    }
+    if target is not None:
+        keys[TARGET_PK] = target_partition(tenant_id, organization_id, *target)
+    return keys
+
+
 def event_item(
     record: Mapping[str, JsonValue],
     validated: ValidatedEvent,
@@ -976,6 +1082,16 @@ def event_item(
             "actor_id": event.actor.id,
         }
     )
+    item.update(
+        query_keys(
+            tenant_id,
+            event.organization_id,
+            actor_id=event.actor.id,
+            action=event.action,
+            target=None if event.target is None else (event.target.type, event.target.id),
+        )
+    )
+    item[EVENT_TIME] = event_time(str(record["occurred_at"]), str(record["id"]))
     summary: dict[str, object | None] = {
         "target_type": None if event.target is None else event.target.type,
         "target_id": None if event.target is None else event.target.id,
@@ -1067,9 +1183,22 @@ def derived_attributes(record: Mapping[str, JsonValue]) -> dict[str, object | No
     target_id = target.get("id") if isinstance(target, dict) else None
     environment = context.get("environment") if isinstance(context, dict) else None
     correlation_id = context.get("correlation_id") if isinstance(context, dict) else None
+    action = record.get("action")
+    keys = query_keys(
+        tenant_id,
+        organization_id,
+        actor_id=str(actor_id),
+        action=str(action),
+        target=None if target_type is None or target_id is None else (str(target_type), str(target_id)),
+    )
     return {
         "PK": stream_pk(tenant_id, organization_id),
         "SK": event_sk(seq) if isinstance(seq, int) else None,
+        ORGANIZATION_PK: keys[ORGANIZATION_PK],
+        ACTOR_PK: keys[ACTOR_PK],
+        ACTION_PK: keys[ACTION_PK],
+        TARGET_PK: keys.get(TARGET_PK),
+        EVENT_TIME: event_time(str(record.get("occurred_at")), str(record.get("id"))),
         "actor_id": actor_id,
         "target_type": target_type,
         "target_id": target_id,

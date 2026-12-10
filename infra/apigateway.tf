@@ -3,6 +3,7 @@ locals {
     "GET /health",
     "GET /",
     "POST /v1/events",
+    "GET /v1/events",
     "GET /v1/verify",
     "POST /v1/api-keys",
     "GET /v1/api-keys",

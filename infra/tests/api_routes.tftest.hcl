@@ -73,13 +73,14 @@ run "api_routes_every_served_endpoint_explicitly" {
       "GET /health",
       "GET /",
       "POST /v1/events",
+      "GET /v1/events",
       "GET /v1/verify",
       "POST /v1/api-keys",
       "GET /v1/api-keys",
       "DELETE /v1/api-keys/{key_id}",
       "POST /v1/api-keys/{key_id}/rotate",
     ])
-    error_message = "API Gateway must route exactly the endpoints the app serves, GET /v1/verify included."
+    error_message = "API Gateway must route exactly the endpoints the app serves, GET /v1/events and GET /v1/verify included."
   }
 
   assert {

@@ -58,7 +58,9 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
   `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
-  `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  `GET /v1/events` (Bearer API key with `events:read`, one organization,
+  filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
+  first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
   `python -m waxtrail.cli verify`), `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
   `POST /v1/api-keys/{key_id}/rotate` (the shared
@@ -69,7 +71,9 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
   `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
-  `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event
+  `PK`/`SK`, TTL `expires_at`, sparse GSIs `by_correlation` and the query
+  indexes `by_organization`, `by_actor`, `by_action`, `by_target` sorted by
+  `event_time`, all in `local.main_table_global_secondary_indexes`): event
   `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
   idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
   mark `D#<tenant>#<org>`/`D`.

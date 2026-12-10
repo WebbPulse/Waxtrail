@@ -1,8 +1,9 @@
 """The DynamoDB tables this backend owns, as specs Terraform, tests and local tooling share.
 
 `main` is the single table of events, stream heads and idempotency markers, with string
-`PK`/`SK`, on-demand billing, a TTL on `expires_at`, the sparse `by_correlation` index and
-the sparse `dirty` index of stream heads awaiting a checkpoint. `tenant-keys` holds each tenant's
+`PK`/`SK`, on-demand billing, a TTL on `expires_at`, the sparse `by_correlation` index, the
+sparse `dirty` index of stream heads awaiting a checkpoint, and four query indexes over each
+organization's events by time: all of them, by actor, by action and by target. `tenant-keys` holds each tenant's
 wrapped key-encryption key; Terraform keeps it apart so it can carry its own recovery
 window and IAM. `api-keys` is the shared `webbpulse.identity.api_keys` table and `rate-limits` the shared
 `webbpulse.ratelimit` counter table.
@@ -46,6 +47,33 @@ DIRTY_SINCE: Final = "dirty_since"
 DIRTY_SHARDS: Final = 10
 """How many `dirty` partitions heads are spread over, so no one partition runs hot."""
 
+EVENT_TIME: Final = "event_time"
+"""The sort key of every query index, `<occurred_at>#<id>`, so results order by when events happened."""
+
+BY_ORGANIZATION: Final = "by_organization"
+"""The query index over every event of one organization."""
+
+ORGANIZATION_PK: Final = "organization_pk"
+"""The `by_organization` partition key, `O#<tenant>#<org>`."""
+
+BY_ACTOR: Final = "by_actor"
+"""The query index over one actor's events in one organization."""
+
+ACTOR_PK: Final = "actor_pk"
+"""The `by_actor` partition key, `A#<tenant>#<org>#<actor_id>`."""
+
+BY_ACTION: Final = "by_action"
+"""The query index over one action's events in one organization."""
+
+ACTION_PK: Final = "action_pk"
+"""The `by_action` partition key, `X#<tenant>#<org>#<action>`."""
+
+BY_TARGET: Final = "by_target"
+"""The query index over the events on one target in one organization."""
+
+TARGET_PK: Final = "target_pk"
+"""The `by_target` partition key, `G#<tenant>#<org>#<target_type>#<target_id>`; a type never holds `#`."""
+
 SUMMARY_ATTRIBUTES: Final = (
     "id",
     "seq",
@@ -71,6 +99,21 @@ MAIN_TABLE: Final = TableSpec(
             range_key=KeyAttribute(CORRELATION_SK),
             projection="INCLUDE",
             non_key_attributes=SUMMARY_ATTRIBUTES,
+        ),
+        *(
+            IndexSpec(
+                name=name,
+                hash_key=KeyAttribute(partition_key),
+                range_key=KeyAttribute(EVENT_TIME),
+                projection="INCLUDE",
+                non_key_attributes=SUMMARY_ATTRIBUTES,
+            )
+            for name, partition_key in (
+                (BY_ORGANIZATION, ORGANIZATION_PK),
+                (BY_ACTOR, ACTOR_PK),
+                (BY_ACTION, ACTION_PK),
+                (BY_TARGET, TARGET_PK),
+            )
         ),
         IndexSpec(
             name=DIRTY,
