@@ -53,12 +53,17 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Runtime**: one FastAPI app served by the zip function `waxtrail-<env>-api`
   through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
   Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
-  register in `waxtrail/wiring.py` (`webbpulse.composition`): `status` and
-  `events`
+  register in `waxtrail/wiring.py` (`webbpulse.composition`): `status`,
+  `events` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
-  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB). API
-  Gateway uses explicit route keys and no `$default`
+  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
+  `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
+  `POST /v1/api-keys/{key_id}/rotate` (the shared
+  `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
+  the caller's own tenant only, each change appended to the tenant's
+  `waxtrail` stream before it is made). API Gateway uses explicit route keys
+  and no `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
   `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
   `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event

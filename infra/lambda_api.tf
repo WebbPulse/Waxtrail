@@ -37,9 +37,14 @@ locals {
         Effect = "Allow"
         Action = [
           "dynamodb:GetItem",
+          "dynamodb:PutItem",
           "dynamodb:UpdateItem",
+          "dynamodb:Query",
         ]
-        Resource = [module.dynamodb.table_arns["api-keys"]]
+        Resource = [
+          module.dynamodb.table_arns["api-keys"],
+          "${module.dynamodb.table_arns["api-keys"]}/index/*",
+        ]
       },
       {
         Sid    = "RateLimitsTable"
