@@ -13,6 +13,7 @@ from webbpulse.dynamodb import Repository, TransactionCanceled
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint, revoke
 
 from waxtrail.db import CORRELATION_PK, TABLE, repository
+from waxtrail.domains.events.router import TENANT_SHREDDED
 from waxtrail.domains.events.schema import validate_event
 from waxtrail.domains.events.store import (
     CHUNK_SIZE,
@@ -692,3 +693,17 @@ def test_a_commit_whose_response_is_lost_is_not_written_twice(table: Table, fail
     assert [item["hash"] for item in items] == [results[0].hash, results[1].hash]
     assert read_head(repository(get_settings()), "t_a", "ws_1").seq == 2
     assert pauses == []
+
+
+def test_a_shredded_tenant_is_refused_with_403_and_nothing_is_stored(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """Ingest after a shred answers a clear 403 instead of sealing under a freshly minted key."""
+    assert post(client, headers, [make_event()]).status_code == 200
+    get_keyring().shred("t_a")
+
+    response = post(client, headers, [make_event()])
+
+    assert response.status_code == 403
+    assert response.json()["message"] == TENANT_SHREDDED
+    assert len(stream_items(table, "t_a")) == 1

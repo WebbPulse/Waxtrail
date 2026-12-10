@@ -21,7 +21,7 @@ from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_write
 from waxtrail.domains.events.schema import EventError, ValidatedEvent, request_body_schema, validate_event
 from waxtrail.domains.events.store import EventStore, WriteResult
-from waxtrail.keyring import get_keyring
+from waxtrail.keyring import TenantShreddedError, get_keyring
 from waxtrail.settings import get_settings
 
 MAX_BODY_BYTES: Final = 1024 * 1024
@@ -32,6 +32,10 @@ MAX_EVENTS: Final = 100
 
 RATE_LIMIT_NAMESPACE: Final = "ingest"
 """The rate limiter namespace for ingest requests, counted per tenant."""
+
+TENANT_SHREDDED: Final = "This tenant's data was shredded, so it can no longer record events."
+"""The 403 detail for a shredded tenant."""
+
 
 router = APIRouter(prefix="/v1", tags=["events"])
 
@@ -234,6 +238,7 @@ def _ingest(raw_events: list[object], tenant_id: str, store: EventStore, receive
     response_model_exclude_none=True,
     responses={
         status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": IngestResponse},
+        status.HTTP_403_FORBIDDEN: {"description": "The tenant was shredded, so it can no longer record events."},
         status.HTTP_413_CONTENT_TOO_LARGE: {"description": "The body is over 1 MiB."},
         status.HTTP_429_TOO_MANY_REQUESTS: {"description": "The tenant is over its ingest rate limit."},
     },
@@ -257,10 +262,16 @@ async def ingest_events(
 
     Returns:
         One result per event: `created`, `duplicate`, `invalid` or `stream_busy`.
+
+    Raises:
+        HTTPException: 403 when the tenant was shredded.
     """
     raw_events = await _read_events(request)
     received_at = datetime.now(UTC)
-    results = await run_in_threadpool(_ingest, raw_events, principal.tenant_id, store, received_at)
+    try:
+        results = await run_in_threadpool(_ingest, raw_events, principal.tenant_id, store, received_at)
+    except TenantShreddedError as error:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SHREDDED) from error
     if all(result.status == "invalid" for result in results):
         response.status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     return IngestResponse(results=results)

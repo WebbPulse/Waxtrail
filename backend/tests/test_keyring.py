@@ -1,4 +1,4 @@
-"""Pooled envelope encryption: one KMS key per environment, one KEK row per tenant, shred by deleting it."""
+"""Pooled envelope encryption: one KMS key per environment, one KEK row per tenant, shred by tombstoning it."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from waxtrail.keyring import (
     KEK_VERSION,
     KekUnavailableError,
     TenantKeyring,
+    TenantShreddedError,
     build_keyring,
     kek_pk,
 )
@@ -195,7 +196,36 @@ def test_decrypting_never_creates_a_kek(keys_table: Repository, kms: CountingKms
     with pytest.raises(KekUnavailableError):
         keyring.decrypt("t_a", sealed, purpose="event", bindings=BINDINGS)
 
-    assert keys_table.get({"pk": kek_pk("t_a"), "sk": KEK_VERSION}) is None
+    assert "wrapped_kek" not in (keys_table.get({"pk": kek_pk("t_a"), "sk": KEK_VERSION}) or {})
+
+
+def test_a_shredded_tenant_is_never_given_a_new_kek(keys_table: Repository, kms: CountingKms) -> None:
+    """After a shred, sealing fails for good instead of minting a fresh key nobody else revoked."""
+    keyring = make_keyring(keys_table, kms)
+    keyring.encrypt("t_a", b"x", purpose="event", bindings=BINDINGS)
+    keyring.shred("t_a")
+    generated = kms.generated
+
+    with pytest.raises(TenantShreddedError):
+        keyring.encrypt("t_a", b"y", purpose="event", bindings=BINDINGS)
+    with pytest.raises(TenantShreddedError):
+        make_keyring(keys_table, kms).ensure_org_key("t_a")
+
+    assert kms.generated == generated
+    row = keys_table.get({"pk": kek_pk("t_a"), "sk": KEK_VERSION})
+    assert row is not None
+    assert set(row) == {"pk", "sk", "shredded_at"}
+
+
+def test_shredding_twice_keeps_the_tombstone(keys_table: Repository, kms: CountingKms) -> None:
+    """A repeated shred is harmless and reports no key versions left to destroy."""
+    keyring = make_keyring(keys_table, kms)
+    keyring.ensure_org_key("t_a")
+
+    assert keyring.shred("t_a").versions == (KEK_VERSION,)
+    assert keyring.shred("t_a").versions == ()
+    with pytest.raises(TenantShreddedError):
+        keyring.ensure_org_key("t_a")
 
 
 def test_a_value_sealed_for_one_tenant_does_not_open_as_another(keys_table: Repository, kms: CountingKms) -> None:

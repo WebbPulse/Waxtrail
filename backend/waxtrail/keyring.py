@@ -11,11 +11,12 @@ goes. The design is PLAT-241's pooled model:
   table keeps seven days of point-in-time recovery and no backups.
 - Values are sealed client-side with `webbpulse.tenancy.sealed`: a fresh data key per
   value, wrapped under the tenant's unwrapped KEK with key id `kek/<tenant_id>/<version>`.
-- Shredding a tenant deletes its KEK rows. Once the last recovery point that holds them
-  ages out, nothing anywhere can unwrap that tenant's data keys again.
+- Shredding a tenant replaces its KEK rows with a tombstone holding no key material. Once
+  the last recovery point that holds the wrapped KEK ages out, nothing anywhere can unwrap
+  that tenant's data keys again, and the tombstone stops a new KEK being minted for it.
 
-`ensure_org_key` is called lazily on the first seal, never on decrypt: a tenant that has
-been shredded stays shredded.
+`ensure_org_key` is called lazily on the first seal, never on decrypt, and refuses a
+tombstoned tenant: a tenant that has been shredded stays shredded.
 """
 
 from __future__ import annotations
@@ -70,12 +71,19 @@ CACHE_SIZE: Final = 1024
 PITR_WINDOW: Final = timedelta(days=7)
 """How long the `tenant-keys` table can be restored to a point before a shred."""
 
+SHREDDED_AT: Final = "shredded_at"
+"""The attribute that marks a KEK row as a shred tombstone, holding when the shred happened."""
+
 LOCAL_KMS_KEY_ID: Final = "local"
 """The key id `LocalKekKms` reports, for workstations and tests with no KMS key."""
 
 
 class KekUnavailableError(EnvelopeOpenFailed):
     """A tenant has no KEK, so nothing sealed for it can be opened: it was shredded or never sealed."""
+
+
+class TenantShreddedError(KekUnavailableError):
+    """A tenant was shredded: nothing sealed for it opens, and nothing new is sealed for it."""
 
 
 class KekKmsClient(Protocol):
@@ -278,6 +286,9 @@ class TenantKeyring:
 
         Returns:
             The tenant's KEK.
+
+        Raises:
+            TenantShreddedError: When the tenant was shredded.
         """
         existing = self._stored(org_id)
         if existing is not None:
@@ -320,6 +331,9 @@ class TenantKeyring:
 
         Returns:
             The envelope, as the `v1.<kid>.<wk>.<nonce>.<ct>` string.
+
+        Raises:
+            TenantShreddedError: When the tenant was shredded.
         """
         version, kek = self._kek(org_id, create=True)
         provider = LocalKeyProvider(kek, key_id=kek_key_id(org_id, version))
@@ -379,7 +393,10 @@ class TenantKeyring:
         return self.decrypt(org_id, sealed.decode("ascii"), purpose="object", bindings={"object_key": object_key})
 
     def shred(self, org_id: str) -> ShredReceipt:
-        """Delete every KEK a tenant has, making everything sealed for it unreadable.
+        """Destroy every KEK a tenant has, making everything sealed for it unreadable for good.
+
+        The current version's row becomes a tombstone with no key material, so the tenant
+        cannot be given a fresh KEK afterwards; any other version is deleted.
 
         Args:
             org_id: The tenant.
@@ -387,12 +404,18 @@ class TenantKeyring:
         Returns:
             The receipt, with when the deletion stops being restorable.
         """
-        rows = list(self._repo.iter_query(Key("pk").eq(kek_pk(org_id)), consistent=True))
+        rows = [
+            row
+            for row in self._repo.iter_query(Key("pk").eq(kek_pk(org_id)), consistent=True)
+            if SHREDDED_AT not in row
+        ]
+        shredded_at = self._now()
+        self._repo.put({"pk": kek_pk(org_id), "sk": KEK_VERSION, SHREDDED_AT: shredded_at.isoformat()})
         for row in rows:
-            self._repo.delete({"pk": row["pk"], "sk": row["sk"]})
+            if row["sk"] != KEK_VERSION:
+                self._repo.delete({"pk": row["pk"], "sk": row["sk"]})
         with self._lock:
             self._cache.pop(org_id, None)
-        shredded_at = self._now()
         return ShredReceipt(
             org_id=org_id,
             versions=tuple(str(row["sk"]) for row in rows),
@@ -408,10 +431,16 @@ class TenantKeyring:
 
         Returns:
             The wrapped KEK, or None when the tenant has none.
+
+        Raises:
+            TenantShreddedError: When the row is a shred tombstone.
         """
         row = self._repo.get({"pk": kek_pk(org_id), "sk": KEK_VERSION}, consistent=True)
         if row is None:
             return None
+        if SHREDDED_AT in row:
+            msg = f"tenant {org_id!r} was shredded at {row[SHREDDED_AT]}"
+            raise TenantShreddedError(msg)
         ref = KekRef(
             org_id=org_id,
             version=str(row["sk"]),
