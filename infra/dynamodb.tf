@@ -17,6 +17,11 @@ module "dynamodb" {
         { name = "correlation_sk", type = "S" },
         { name = "dirty_shard", type = "S" },
         { name = "dirty_since", type = "S" },
+        { name = "organization_pk", type = "S" },
+        { name = "actor_pk", type = "S" },
+        { name = "action_pk", type = "S" },
+        { name = "target_pk", type = "S" },
+        { name = "event_time", type = "S" },
       ]
       hash_key                = "PK"
       range_key               = "SK"
@@ -27,6 +32,78 @@ module "dynamodb" {
           name            = "by_correlation"
           hash_key        = "correlation_pk"
           range_key       = "correlation_sk"
+          projection_type = "INCLUDE"
+          non_key_attributes = [
+            "id",
+            "seq",
+            "occurred_at",
+            "action",
+            "actor_id",
+            "target_type",
+            "target_id",
+            "outcome",
+            "dry_run",
+            "environment",
+          ]
+        },
+        {
+          name            = "by_organization"
+          hash_key        = "organization_pk"
+          range_key       = "event_time"
+          projection_type = "INCLUDE"
+          non_key_attributes = [
+            "id",
+            "seq",
+            "occurred_at",
+            "action",
+            "actor_id",
+            "target_type",
+            "target_id",
+            "outcome",
+            "dry_run",
+            "environment",
+          ]
+        },
+        {
+          name            = "by_actor"
+          hash_key        = "actor_pk"
+          range_key       = "event_time"
+          projection_type = "INCLUDE"
+          non_key_attributes = [
+            "id",
+            "seq",
+            "occurred_at",
+            "action",
+            "actor_id",
+            "target_type",
+            "target_id",
+            "outcome",
+            "dry_run",
+            "environment",
+          ]
+        },
+        {
+          name            = "by_action"
+          hash_key        = "action_pk"
+          range_key       = "event_time"
+          projection_type = "INCLUDE"
+          non_key_attributes = [
+            "id",
+            "seq",
+            "occurred_at",
+            "action",
+            "actor_id",
+            "target_type",
+            "target_id",
+            "outcome",
+            "dry_run",
+            "environment",
+          ]
+        },
+        {
+          name            = "by_target"
+          hash_key        = "target_pk"
+          range_key       = "event_time"
           projection_type = "INCLUDE"
           non_key_attributes = [
             "id",
