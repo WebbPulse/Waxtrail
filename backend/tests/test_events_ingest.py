@@ -547,7 +547,20 @@ def test_redacted_correlation_and_environment_never_reach_flat_attributes(
 
 
 @pytest.mark.parametrize(
-    "number", [b"1e400", b"-1e400", b"1" * 39, b"1e126", b"1e-131", b"9007199254740992", b"-9007199254740992"]
+    "number",
+    [
+        b"1e400",
+        b"-1e400",
+        b"1" * 39,
+        b"1e126",
+        b"1e-131",
+        b"9007199254740992",
+        b"-9007199254740992",
+        b"9007199254740992.0",
+        b"-9007199254740992.0",
+        b"1e16",
+        b"9.9e125",
+    ],
 )
 def test_numbers_dynamodb_cannot_store_are_invalid_per_event(
     client: TestClient, table: Table, headers: dict[str, str], number: bytes
@@ -575,8 +588,14 @@ def test_numbers_dynamodb_cannot_store_are_invalid_per_event(
 
 
 def test_numbers_at_dynamodb_limits_are_stored(client: TestClient, table: Table, headers: dict[str, str]) -> None:
-    """The largest safe integer, 9.9e125 and 1e-130 are all storable."""
-    payload = {"digits": 2**53 - 1, "negative": -(2**53 - 1), "large": 9.9e125, "small": 1e-130, "zero": 0.0}
+    """The largest safe integer, the largest float below 2**53 and 1e-130 are all storable."""
+    payload = {
+        "digits": 2**53 - 1,
+        "negative": -(2**53 - 1),
+        "large": float(2**53 - 1),
+        "small": 1e-130,
+        "zero": 0.0,
+    }
 
     assert post(client, headers, [make_event(payload=payload)]).json()["results"][0]["status"] == "created"
     assert len(stream_items(table, "t_a")) == 1

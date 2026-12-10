@@ -62,6 +62,7 @@ _LENGTH_ERRORS: Final = frozenset({"string_too_long", "too_long"})
 """Pydantic error types that are size caps, reported as `too_large`."""
 
 _REDACTION: Final = Redaction()
+"""The same default scrubbing `webbpulse.audit` applies to its own payloads."""
 
 INVALID_NUMBER: Final = "invalid_number"
 """The error code for a JSON number that cannot be stored or hashed exactly."""
@@ -75,7 +76,9 @@ MAX_NUMBER_DIGITS: Final = 38
 MIN_NUMBER_EXPONENT: Final = -130
 MAX_NUMBER_EXPONENT: Final = 125
 """The adjusted exponent range of a nonzero DynamoDB number."""
-"""The same default scrubbing `webbpulse.audit` applies to its own payloads."""
+
+FLOAT_EXACT_LIMIT: Final = 2**53
+"""The magnitude from which every float is a whole number RFC 8785 writes as an unsafe integer."""
 
 ActionName = Annotated[str, StringConstraints(max_length=128, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$")]
 ActorKind = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
@@ -283,10 +286,12 @@ def _storable(number: float) -> bool:
         number: A decoded int or float.
 
     Returns:
-        False for infinities, NaN, an integer outside the IEEE 754 safe range, more than 38
-        significant digits, or a magnitude outside 1e-130 to 1e126.
+        False for infinities, NaN, an integer outside the IEEE 754 safe range, a float whose
+        magnitude is 2**53 or more, more than 38 significant digits, or a magnitude outside
+        1e-130 to 1e126. A float that large is written by RFC 8785 as an integer, which reads
+        back after a round trip as an int the canonical form refuses.
     """
-    if isinstance(number, float) and not math.isfinite(number):
+    if isinstance(number, float) and (not math.isfinite(number) or abs(number) >= FLOAT_EXACT_LIMIT):
         return False
     if isinstance(number, int) and abs(number) > MAX_SAFE_INTEGER:
         return False
@@ -317,8 +322,8 @@ def _number_errors(value: object, loc: tuple[str | int, ...] = ()) -> list[Event
                 loc=loc,
                 code=INVALID_NUMBER,
                 msg=(
-                    "A number must be finite, with at most 38 significant digits, between 1e-130 and 1e126; "
-                    "an integer must be within plus or minus 2**53 - 1."
+                    "A number must be finite, with at most 38 significant digits, and no smaller than 1e-130; "
+                    "its magnitude must be below 2**53."
                 ),
             )
         ]

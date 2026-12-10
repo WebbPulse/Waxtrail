@@ -273,3 +273,29 @@ def test_the_head_is_marked_dirty_in_one_stable_shard(
 
     assert first[DIRTY_SHARD] == second[DIRTY_SHARD]
     assert first["dirty_since"] == second["dirty_since"]
+
+
+@pytest.mark.parametrize(
+    "number", [0.1, -2.5, 1.0, 1e-130, 123456789.125, float(2**53 - 1), -float(2**53 - 1), 2**53 - 1]
+)
+def test_numbers_that_are_accepted_verify_after_a_round_trip(
+    client: TestClient, table: Table, headers: dict[str, str], number: float
+) -> None:
+    """Whatever ingest accepts canonicalizes the same once read back from DynamoDB and the sealed JSON."""
+    result = post(client, headers, [make_event(payload={"n": number}, after={"list": [number]})]).json()["results"][0]
+
+    assert result["status"] == "created"
+    (item,) = stored_events(table, "t_a")
+    assert verify([plaintext(item)]) == result["hash"]
+
+
+@pytest.mark.parametrize("number", [float(2**53), -float(2**53), 1e16, 1e125, 2.0**60])
+def test_floats_too_large_to_round_trip_are_refused(
+    client: TestClient, table: Table, headers: dict[str, str], number: float
+) -> None:
+    """A float of magnitude 2**53 or more would read back as an unsafe integer, so it is never stored."""
+    result = post(client, headers, [make_event(payload={"n": number})]).json()["results"][0]
+
+    assert result["status"] == "invalid"
+    assert result["errors"][0]["code"] == "invalid_number"
+    assert stored_events(table, "t_a") == []
