@@ -62,3 +62,23 @@ output "root_signing_key_arn" {
   description = "Asymmetric KMS key that signs each daily Merkle root; its public key verifies root.json"
   value       = aws_kms_key.root_signing.arn
 }
+
+output "stripe_price_lookup_keys" {
+  description = "Lookup keys of Waxtrail's Stripe prices, by price key, that the billing code resolves with find_price_id. Empty when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].price_lookup_keys, {})
+}
+
+output "stripe_meter_event_names" {
+  description = "Event names the billing code sends Stripe meter events under, by meter key. Empty when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].meter_event_names, {})
+}
+
+output "stripe_portal_configuration_id" {
+  description = "Customer portal configuration to pass when creating portal sessions. Null when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].portal_configuration_id, null)
+}
+
+output "stripe_webhook_secret_parameter_name" {
+  description = "SSM SecureString holding the Stripe webhook signing secret the webhook handler verifies with. Null when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].webhook_secret_parameter_name, null)
+}

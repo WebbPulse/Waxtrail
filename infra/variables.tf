@@ -78,3 +78,43 @@ variable "checkpoint_interval_minutes" {
     error_message = "checkpoint_interval_minutes must be a whole number of minutes from 1 to 1440."
   }
 }
+
+variable "stripe_enabled" {
+  description = "Whether this environment declares its Stripe products, prices, meters, webhook endpoint and portal configuration in Waxtrail's Stripe account. False creates no Stripe object. Production stays false until the account is activated (OWN-6) and the staging billing flow passes (AUDIT-16), so no live-mode object exists before then."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.stripe_enabled || var.stripe_api_key != null
+    error_message = "stripe_enabled is true but stripe_api_key is not set. Set the workspace's sensitive stripe_api_key variable to Waxtrail's Terraform restricted key for this environment, or set stripe_enabled to false."
+  }
+}
+
+variable "stripe_account_id" {
+  description = "Waxtrail's own Stripe account in the WebbPulse organization. The provider's key decides which account Terraform writes to; this id labels every Stripe object's metadata."
+  type        = string
+  default     = "acct_1UkxnvIxSv1imxel"
+
+  validation {
+    condition     = can(regex("^acct_[A-Za-z0-9]{8,32}$", var.stripe_account_id))
+    error_message = "stripe_account_id must be a Stripe account id such as acct_1UkxnvIxSv1imxel."
+  }
+}
+
+variable "stripe_api_key" {
+  description = "Waxtrail's Terraform restricted Stripe key for this environment: a test-mode rk_test_ key on staging, a live-mode rk_live_ key on production. Set only as the workspace's sensitive stripe_api_key variable, moved from the Waxtrail 1Password vault through stdin. Null when stripe_enabled is false."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+
+  validation {
+    condition     = var.stripe_api_key == null || can(regex("^rk_(test|live)_[A-Za-z0-9]+$", var.stripe_api_key))
+    error_message = "stripe_api_key must be a Stripe restricted key, rk_test_ or rk_live_, never a standard secret key."
+  }
+
+  validation {
+    condition     = var.stripe_api_key == null || startswith(var.stripe_api_key, var.environment == "production" ? "rk_live_" : "rk_test_")
+    error_message = "stripe_api_key is in the wrong mode: staging takes a test-mode rk_test_ key and production a live-mode rk_live_ key."
+  }
+}
