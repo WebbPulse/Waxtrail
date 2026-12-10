@@ -13,12 +13,14 @@ tenant, organization or filter set.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from boto3.dynamodb.conditions import Attr, ConditionBase, Key
+from webbpulse.tenancy import OrgKeyMissing, OrgShredded
 from webbpulse.tenancy.sealed import EnvelopeOpenFailed, InvalidEnvelope
 
 from waxtrail.db import (
@@ -44,7 +46,6 @@ from waxtrail.domains.events.store import (
     stream_pk,
     target_partition,
 )
-from waxtrail.keyring import TenantShreddedError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -53,7 +54,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
     from webbpulse.dynamodb import Repository
 
-    from waxtrail.keyring import TenantKeyring
+    from waxtrail.sealing import SealingKeyring
 
 CURSOR_PURPOSE: Final = "cursor"
 """The purpose a cursor is sealed under, so no other sealed value opens as one."""
@@ -294,7 +295,7 @@ class EventQuery:
     def __init__(
         self,
         repository: Repository,
-        keyring: TenantKeyring,
+        keyring: SealingKeyring,
         *,
         read_budget: int = READ_BUDGET,
     ) -> None:
@@ -330,7 +331,7 @@ class EventQuery:
 
         Raises:
             InvalidCursorError: When the cursor does not open for this listing.
-            TenantShreddedError: When the tenant was shredded.
+            OrgShredded: When the tenant was shredded.
             UnreadableEventError: When a listed event fails its integrity check.
         """
         chosen = plan(tenant_id, filters)
@@ -393,7 +394,7 @@ class EventQuery:
             Each event's opened record; an event removed since it was listed is left out.
 
         Raises:
-            TenantShreddedError: When the tenant was shredded.
+            OrgShredded: When the tenant was shredded.
             UnreadableEventError: When an event does not open or its index attributes disagree.
         """
         if not entries:
@@ -432,7 +433,7 @@ class EventQuery:
         named = event_id if isinstance(event_id, str) else None
         try:
             return open_record(item, open_sealed(str(item.get("sealed", "")), event_bindings(pk, position)))
-        except TenantShreddedError:
+        except OrgShredded:
             raise
         except (EnvelopeOpenFailed, InvalidEnvelope, DerivedAttributeMismatchError, TypeError, ValueError) as error:
             raise UnreadableEventError(named, position) from error
@@ -464,16 +465,18 @@ class EventQuery:
             key: The key to resume after.
 
         Returns:
-            The cursor.
+            The cursor: the sealed key's SealedSecret v1 JSON, unpadded base64url so it
+            travels in a query string.
         """
         plaintext = json.dumps(dict(key), sort_keys=True, separators=(",", ":")).encode()
-        return self._keyring.encrypt(
+        sealed = self._keyring.encrypt(
             tenant_id,
             plaintext,
             purpose=CURSOR_PURPOSE,
             bindings=self._bindings(filters, chosen, fingerprint),
             create=False,
         )
+        return base64.urlsafe_b64encode(sealed.encode()).rstrip(b"=").decode("ascii")
 
     def _open_cursor(
         self, tenant_id: str, filters: EventFilter, chosen: _Plan, fingerprint: str, cursor: str
@@ -492,15 +495,16 @@ class EventQuery:
 
         Raises:
             InvalidCursorError: When it does not open, or names a key outside this listing.
-            TenantShreddedError: When the tenant was shredded.
+            OrgShredded: When the tenant was shredded.
         """
         try:
+            sealed = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
             plaintext = self._keyring.decrypt(
-                tenant_id, cursor, purpose=CURSOR_PURPOSE, bindings=self._bindings(filters, chosen, fingerprint)
+                tenant_id, sealed, purpose=CURSOR_PURPOSE, bindings=self._bindings(filters, chosen, fingerprint)
             )
-        except TenantShreddedError:
+        except OrgShredded:
             raise
-        except (EnvelopeOpenFailed, InvalidEnvelope, ValueError) as error:
+        except (OrgKeyMissing, EnvelopeOpenFailed, InvalidEnvelope, ValueError) as error:
             msg = "cursor does not resume this listing"
             raise InvalidCursorError(msg) from error
         try:

@@ -16,11 +16,12 @@ import boto3
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_read
 from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints, Verification
-from waxtrail.keyring import TenantShreddedError, get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
@@ -179,6 +180,6 @@ async def verify_chain(
         verification = await run_in_threadpool(
             verifier.verify, principal.tenant_id, organization_id, from_seq=from_seq, to_seq=to_seq
         )
-    except TenantShreddedError as error:
+    except OrgShredded as error:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SHREDDED_VERIFY) from error
     return _response(organization_id, verification)

@@ -16,12 +16,13 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from webbpulse.messages import rate_limited, validation_failed
 from webbpulse.ratelimit import RateLimiter, rate_limit_headers
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_write
 from waxtrail.domains.events.schema import EventError, ValidatedEvent, request_body_schema, validate_event
 from waxtrail.domains.events.store import EventStore, WriteResult
-from waxtrail.keyring import TenantShreddedError, get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
 MAX_BODY_BYTES: Final = 1024 * 1024
@@ -270,7 +271,7 @@ async def ingest_events(
     received_at = datetime.now(UTC)
     try:
         results = await run_in_threadpool(_ingest, raw_events, principal.tenant_id, store, received_at)
-    except TenantShreddedError as error:
+    except OrgShredded as error:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SHREDDED) from error
     if all(result.status == "invalid" for result in results):
         response.status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
