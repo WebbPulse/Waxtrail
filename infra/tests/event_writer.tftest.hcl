@@ -41,6 +41,15 @@ override_module {
   }
 }
 
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
 override_resource {
   target          = aws_s3_bucket.checkpoints
   override_during = plan
@@ -80,9 +89,9 @@ run "event_table_is_append_only_for_every_writer" {
     condition = alltrue([
       for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
       try(toset(statement.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]), toset([])) == toset(local.clean_head_attributes)
-      if contains(statement.Action, "dynamodb:PutItem")
+      if contains(statement.Action, "dynamodb:PutItem") && contains(statement.Resource, module.dynamodb.table_arns["main"])
     ])
-    error_message = "Every PutItem the checkpoint role holds must be limited to the attributes of a clean head, so it cannot write an event item."
+    error_message = "Every PutItem the checkpoint role holds on the event table must be limited to the attributes of a clean head, so it cannot write an event item."
   }
 
   assert {
@@ -128,4 +137,44 @@ run "retention_days_must_be_whole_and_positive" {
   }
 
   expect_failures = [var.checkpoint_retention_days]
+}
+
+run "checkpoint_role_cannot_shred_tenants" {
+  command = plan
+
+  assert {
+    condition     = local.key_service_role_names == [module.api_lambda.role_name]
+    error_message = "Only the API role holds the module's key-service policy, which can delete KEK rows; the checkpoint role gets its own narrower one."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      !contains(statement.Action, "dynamodb:DeleteItem") && !contains(statement.Action, "kms:RotateKeyOnDemand")
+    ])
+    error_message = "The checkpoint role may not delete KEK rows or rotate the pooled key."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      try(statement.Condition.StringEquals["kms:EncryptionContext:product"], "") == "waxtrail" && try(statement.Condition.Null["kms:EncryptionContext:org_id"], "") == "false"
+      if anytrue([for action in statement.Action : startswith(action, "kms:")])
+    ])
+    error_message = "The checkpoint role's KMS use must be bound to this product and to an org."
+  }
+
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(local.checkpoint_runtime_policy).Statement :
+      try(toset(statement.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]), toset([])) == toset(local.kek_row_attributes)
+      if contains(statement.Action, "dynamodb:PutItem") && contains(statement.Resource, module.tenant_foundation.key_store_table_arn)
+    ])
+    error_message = "The checkpoint role may only put a whole KEK row on the key store, never a tombstone."
+  }
+
+  assert {
+    condition     = !contains(local.kek_row_attributes, "shredded_at")
+    error_message = "The checkpoint role must not be able to write a shred tombstone."
+  }
 }

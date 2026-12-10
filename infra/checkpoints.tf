@@ -2,6 +2,14 @@ locals {
   checkpoint_function_name = "${local.prefix}-checkpoint"
   checkpoint_bucket_name   = "${local.prefix}-checkpoints-${data.aws_caller_identity.current.account_id}"
 
+  kek_row_attributes = [
+    "created_at",
+    "kms_key_id",
+    "pk",
+    "sk",
+    "wrapped_kek",
+  ]
+
   clean_head_attributes = [
     "PK",
     "SK",
@@ -38,6 +46,33 @@ locals {
           }
           StringEqualsIfExists = {
             "dynamodb:ReturnValues" = "NONE"
+          }
+        }
+      },
+      {
+        Sid      = "UnwrapTenantKeks"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKeyWithoutPlaintext"]
+        Resource = [module.tenant_foundation.pooled_key_arn]
+        Condition = {
+          StringEquals = { "kms:EncryptionContext:product" = local.project }
+          Null         = { "kms:EncryptionContext:org_id" = "false" }
+        }
+      },
+      {
+        Sid      = "ReadTenantKeks"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Resource = [module.tenant_foundation.key_store_table_arn]
+      },
+      {
+        Sid      = "CreateTenantKeks"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = [module.tenant_foundation.key_store_table_arn]
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:Attributes" = local.kek_row_attributes
           }
         }
       },
