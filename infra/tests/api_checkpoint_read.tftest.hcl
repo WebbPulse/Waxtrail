@@ -65,7 +65,7 @@ variables {
   checkpoint_retention_days = 1
 }
 
-run "api_role_only_reads_checkpoints" {
+run "api_role_only_reads_checkpoints_and_daily_roots" {
   command = plan
 
   assert {
@@ -74,16 +74,32 @@ run "api_role_only_reads_checkpoints" {
         for action in flatten([statement.Action]) : contains(["s3:GetObject", "s3:ListBucket"], action)
       ] if anytrue([for action in flatten([statement.Action]) : startswith(action, "s3:")])
     ]))
-    error_message = "The API role may only list and read checkpoints: it may never write, overwrite or delete one."
+    error_message = "The API role may only list and read checkpoints and daily roots: it may never write, overwrite or delete one."
   }
 
   assert {
     condition = alltrue([
       for statement in jsondecode(local.api_runtime_policy).Statement :
-      alltrue([for resource in flatten([statement.Resource]) : resource == "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012/checkpoints/*"])
+      alltrue([for resource in flatten([statement.Resource]) : contains([
+        "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012/checkpoints/*",
+        "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012/roots/*",
+      ], resource)])
       if contains(flatten([statement.Action]), "s3:GetObject")
     ])
-    error_message = "The API role may read only objects under the checkpoints/ prefix."
+    error_message = "The API role may read only objects under the checkpoints/ and roots/ prefixes."
+  }
+
+  assert {
+    condition = [
+      for statement in jsondecode(local.api_runtime_policy).Statement : statement
+      if anytrue([for resource in flatten([statement.Resource]) : strcontains(resource, "/roots/")])
+      ] == [{
+        Sid      = "DailyRootsRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::waxtrail-staging-checkpoints-123456789012/roots/*"]
+    }]
+    error_message = "Exactly one API role statement may touch roots/: s3:GetObject on roots/* and nothing else."
   }
 
   assert {

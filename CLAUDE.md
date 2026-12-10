@@ -62,7 +62,12 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
   first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
-  `python -m waxtrail.cli verify`), `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
+  `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
+  (Bearer API key with `events:read`, the caller's own tenant only: the stream's
+  inclusion proof in that day's root with the signed statement and signature, 404
+  for no signed root, no leaf or a shredded tenant; the API role reads `roots/*`
+  but cannot list it, so S3's `AccessDenied` there means absent),
+  `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
   `POST /v1/api-keys/{key_id}/rotate` (the shared
   `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
   the caller's own tenant only, each change appended to the tenant's
