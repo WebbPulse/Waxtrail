@@ -1,3 +1,16 @@
+locals {
+  api_routes = [
+    "GET /health",
+    "GET /",
+    "POST /v1/events",
+    "GET /v1/verify",
+    "POST /v1/api-keys",
+    "GET /v1/api-keys",
+    "DELETE /v1/api-keys/{key_id}",
+    "POST /v1/api-keys/{key_id}/rotate",
+  ]
+}
+
 module "api" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
   version = "2.57.0"
@@ -10,15 +23,7 @@ module "api" {
 
   default_integration = null
 
-  routes = {
-    "GET /health"                       = { integration = "api" }
-    "GET /"                             = { integration = "api" }
-    "POST /v1/events"                   = { integration = "api" }
-    "POST /v1/api-keys"                 = { integration = "api" }
-    "GET /v1/api-keys"                  = { integration = "api" }
-    "DELETE /v1/api-keys/{key_id}"      = { integration = "api" }
-    "POST /v1/api-keys/{key_id}/rotate" = { integration = "api" }
-  }
+  routes = { for route_key in local.api_routes : route_key => { integration = "api" } }
 
   throttling_burst_limit = 200
   throttling_rate_limit  = 100
