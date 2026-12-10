@@ -95,7 +95,17 @@ EVENT_PURPOSE: Final = "event"
 """The sealing purpose of an event's sensitive fields."""
 
 SEALED_FIELDS: Final = ("context", "payload", "before", "after", "reason")
-"""The top-level event fields stored only inside `sealed`, alongside `actor.ip`."""
+"""The top-level event fields stored only inside `sealed`, alongside `SEALED_PATHS`."""
+
+SEALED_PATHS: Final[tuple[tuple[tuple[str, ...], str], ...]] = (
+    (("actor", "ip"), "actor_ip"),
+    (("actor", "name"), "actor_name"),
+    (("actor", "source"), "actor_source"),
+    (("actor", "on_behalf_of", "name"), "on_behalf_of_name"),
+    (("target", "label"), "target_label"),
+)
+"""Free-text fields nested in plaintext objects that are stored only inside `sealed`, by the
+name each takes there. Everything else in `actor` and `target` is an id, a kind or a code."""
 
 WriteStatus = Literal["created", "duplicate", "stream_busy"]
 
@@ -714,13 +724,71 @@ def sealed_plaintext(record: Mapping[str, JsonValue]) -> bytes:
         record: The event's plaintext record.
 
     Returns:
-        Canonical JSON of the present sensitive fields, with `actor.ip` as `actor_ip`.
+        Canonical JSON of the present sensitive fields, each of `SEALED_PATHS` under its own name.
     """
     secret: dict[str, JsonValue] = {name: record[name] for name in SEALED_FIELDS if name in record}
-    actor = record.get("actor")
-    if isinstance(actor, dict) and "ip" in actor:
-        secret["actor_ip"] = actor["ip"]
+    for path, name in SEALED_PATHS:
+        value = _at(record, path)
+        if value is not None:
+            secret[name] = value
     return rfc8785.dumps(secret)
+
+
+def _at(value: JsonValue | Mapping[str, JsonValue], path: Sequence[str]) -> JsonValue:
+    """Read a nested field.
+
+    Args:
+        value: The object to read from.
+        path: The keys leading to the field.
+
+    Returns:
+        The field, or None when any step is absent.
+    """
+    found: object = value
+    for key in path:
+        if not isinstance(found, dict):
+            return None
+        found = found.get(key)
+    return _plain(found)
+
+
+def _without(value: JsonValue, path: Sequence[str]) -> JsonValue:
+    """Copy an object without one nested field.
+
+    Args:
+        value: The object.
+        path: The keys leading to the field to drop.
+
+    Returns:
+        The copy, or `value` itself when the path does not lead anywhere.
+    """
+    if not path or not isinstance(value, dict) or path[0] not in value:
+        return value
+    head, *rest = path
+    if not rest:
+        return {key: inner for key, inner in value.items() if key != head}
+    return {**value, head: _without(value[head], rest)}
+
+
+def _with(value: JsonValue, path: Sequence[str], field: JsonValue) -> JsonValue:
+    """Copy an object with one nested field set, inside objects that already exist.
+
+    Args:
+        value: The object.
+        path: The keys leading to the field.
+        field: The value to put there.
+
+    Returns:
+        The copy, or `value` itself when an enclosing object is missing.
+    """
+    if not path or not isinstance(value, dict):
+        return value
+    head, *rest = path
+    if not rest:
+        return {**value, head: field}
+    if head not in value:
+        return value
+    return {**value, head: _with(value[head], rest, field)}
 
 
 def event_item(
@@ -749,10 +817,10 @@ def event_item(
         The item, with no None values.
     """
     event = validated.event
-    item: Item = {name: value for name, value in record.items() if name not in SEALED_FIELDS}
-    actor = record.get("actor")
-    if isinstance(actor, dict):
-        item["actor"] = {name: value for name, value in actor.items() if name != "ip"}
+    plain: JsonValue = {name: value for name, value in record.items() if name not in SEALED_FIELDS}
+    for path, _ in SEALED_PATHS:
+        plain = _without(plain, path)
+    item: Item = dict(plain) if isinstance(plain, dict) else {}
     tenant_id = str(record["tenant_id"])
     seq = int(str(record["seq"]))
     item.update(
@@ -768,7 +836,6 @@ def event_item(
     summary: dict[str, object | None] = {
         "target_type": None if event.target is None else event.target.type,
         "target_id": None if event.target is None else event.target.id,
-        "target_label": None if event.target is None else event.target.label,
         "environment": _unredacted(validated, "environment"),
     }
     item.update({name: value for name, value in summary.items() if value is not None})
@@ -819,10 +886,11 @@ def open_record(item: Mapping[str, object], plaintext: bytes) -> dict[str, JsonV
         name: _plain(item[name]) for name in (*HASHED_FIELDS, "prev_hash", "hash") if name in item
     }
     record.update({name: secret[name] for name in SEALED_FIELDS if name in secret})
-    actor = record.get("actor")
-    if isinstance(actor, dict) and "actor_ip" in secret:
-        record["actor"] = {**actor, "ip": secret["actor_ip"]}
-    return record
+    rebuilt: JsonValue = record
+    for path, name in SEALED_PATHS:
+        if name in secret:
+            rebuilt = _with(rebuilt, path, secret[name])
+    return dict(rebuilt) if isinstance(rebuilt, dict) else record
 
 
 def _plain(value: object) -> JsonValue:

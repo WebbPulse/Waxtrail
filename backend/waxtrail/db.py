@@ -54,7 +54,6 @@ SUMMARY_ATTRIBUTES: Final = (
     "actor_id",
     "target_type",
     "target_id",
-    "target_label",
     "outcome",
     "dry_run",
     "environment",

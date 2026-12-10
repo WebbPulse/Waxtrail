@@ -313,3 +313,38 @@ def test_an_existing_event_item_is_never_overwritten(table: Table) -> None:
 
     assert [result.status for result in results.values()] == ["stream_busy"]
     assert stored_events(table, "t_a") == [original]
+
+
+def test_free_text_names_and_labels_are_stored_only_sealed(
+    client: TestClient, table: Table, headers: dict[str, str]
+) -> None:
+    """Display names, the actor source and the target label never sit in plaintext; ids and environment do."""
+    event = make_event(
+        actor={
+            "id": "u_1",
+            "name": "Ada Lovelace",
+            "source": "Ada's laptop",
+            "ip": "192.0.2.1",
+            "on_behalf_of": {"id": "u_2", "name": "Grace Hopper"},
+        },
+        target={"type": "doc", "id": "d_1", "label": "Ada's medical notes"},
+        context={"environment": "production", "correlation_id": "c_1"},
+    )
+    result = post(client, headers, [event]).json()["results"][0]
+
+    (item,) = stored_events(table, "t_a")
+    stored = repr(item)
+    for secret in ("Ada Lovelace", "Ada's laptop", "Grace Hopper", "Ada's medical notes", "192.0.2.1"):
+        assert secret not in stored
+    assert item["actor"] == {"id": "u_1", "kind": "user", "amr": [], "on_behalf_of": {"id": "u_2", "kind": "user"}}
+    assert item["target"] == {"type": "doc", "id": "d_1"}
+    assert item["environment"] == "production"
+    record = plaintext(item)
+    assert record["actor"] == {
+        **event["actor"],
+        "kind": "user",
+        "amr": [],
+        "on_behalf_of": {"id": "u_2", "kind": "user", "name": "Grace Hopper"},
+    }
+    assert record["target"] == event["target"]
+    assert verify([record]) == result["hash"]
