@@ -186,3 +186,27 @@ def test_the_checkpoint_role_may_write_exactly_a_clean_head() -> None:
     clean = head_item("t_a", "ws_1", StreamHead(seq=1, hash="0" * 64), "2026-12-09T00:00:00Z")
 
     assert allowed == set(clean)
+
+
+def _tfvar(environment: str, name: str) -> str:
+    """Read one top-level assignment from an environment's tfvars file.
+
+    Args:
+        environment: The tfvars file's name under infra/env, without its extension.
+        name: The variable to read.
+
+    Returns:
+        The assigned value, as written.
+
+    Raises:
+        AssertionError: If the file does not assign the variable.
+    """
+    text = (INFRA / "env" / f"{environment}.tfvars").read_text()
+    found = re.search(rf"^{name}\s*=\s*(\S+)\s*$", text, re.MULTILINE)
+    assert found is not None, f"{environment}.tfvars does not set {name}"
+    return found.group(1)
+
+
+def test_production_checkpoints_outlive_a_year_of_history() -> None:
+    """Production anchors stay locked for at least a year, so old history cannot be rewritten."""
+    assert int(_tfvar("production", "checkpoint_retention_days")) >= 365
