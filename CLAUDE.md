@@ -44,7 +44,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   variable and output.
 - **Hash pinning.** `uv.lock` and `infra/.terraform.lock.hcl` are committed and
   installs are frozen. The Lambda zip is built from `uv export --frozen` into
-  `pip install --require-hashes` by WebbPulse-Artifacts `python-lambda-zip.yml`.
+  `pip install --require-hashes` by the org `.github` `python-lambda-zip.yml`.
   Images are pinned by `@sha256`, third-party actions by commit SHA, platform
   modules by exact version; org workflows stay on `@v3`. The shared
   `dependency-pins` job gates `all-checks-passed`.

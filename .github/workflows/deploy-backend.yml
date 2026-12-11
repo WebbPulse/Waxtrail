@@ -56,7 +56,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: WebbPulse/WebbPulse-Artifacts/.github/workflows/python-lambda-zip.yml@84fd30388f224ceecf8317646ce03856b98f29c2
+    uses: WebbPulse/.github/.github/workflows/python-lambda-zip.yml@v3
     with:
       environment: ${{ needs.target.outputs.environment }}
       artifact-name: waxtrail-api
