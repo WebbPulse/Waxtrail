@@ -150,7 +150,7 @@ class MovingS3:
         self.client = client
         self.headers = bearer("t_a")
 
-    def put_object(self, **kwargs: Any) -> PutObjectOutputTypeDef:  # noqa: ANN401
+    def put_object(self, **kwargs: Any) -> PutObjectOutputTypeDef:
         """Write the object, then ingest one more event into the stream.
 
         Args:
