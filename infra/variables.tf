@@ -52,10 +52,53 @@ variable "bootstrap_artifact_s3_key" {
   }
 }
 
-variable "domain_name" { # tflint-ignore: terraform_unused_declarations
-  description = "Registered apex domain. Production will own its hosted zone and staging will serve staging.<domain_name> from a delegated child zone; no DNS is managed yet."
+variable "domain_name" {
+  description = "Registered apex domain. Production owns its hosted zone, the one the Route 53 registrar created; staging serves staging.<domain_name> from a child zone delegated out of it."
   type        = string
-  default     = "waxtrail.com"
+  default     = "waxtrail.dev"
+}
+
+variable "parent_route53_zone_id" {
+  description = "Hosted zone id of <domain_name> in the production account. Staging writes the NS delegation for staging.<domain_name> into it. Pushed to the staging workspace by WebbPulse-Platform with its waxtrail-staging DNS writer; while null, staging creates no zone."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = (var.parent_route53_zone_id == null) == (var.route53_write_role_arn == null)
+    error_message = "parent_route53_zone_id and route53_write_role_arn must be set together: the NS delegation is written into the parent zone through that role. WebbPulse-Platform pushes both to the staging workspace."
+  }
+}
+
+variable "route53_write_role_arn" {
+  description = "IAM role in the production account assumed to write the NS delegation record into parent_route53_zone_id. Pushed to the staging workspace by WebbPulse-Platform; null means no cross-account provider is configured."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "route53_read_role_arn" {
+  description = "Read-only counterpart of route53_write_role_arn, assumed instead of it during plans on the WebbPulse control plane. Pushed by WebbPulse-Platform next to the writer; null when the writer is null."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.route53_write_role_arn == null || var.route53_read_role_arn != null
+    error_message = "route53_read_role_arn must be set whenever route53_write_role_arn is: plans on the WebbPulse control plane assume the reader. WebbPulse-Platform pushes both to the workspace."
+  }
+}
+
+variable "webbpulse_run_phase" {
+  description = "Run phase the WebbPulse control plane exports as TF_VAR_webbpulse_run_phase: plan or apply. Plans assume route53_read_role_arn and applies route53_write_role_arn. Ephemeral so a saved plan never carries plan into its apply, and defaulted to apply so a run that never sets it keeps the writer."
+  type        = string
+  default     = "apply"
+  ephemeral   = true
+
+  validation {
+    condition     = contains(["plan", "apply"], var.webbpulse_run_phase)
+    error_message = "webbpulse_run_phase must be plan or apply."
+  }
 }
 
 variable "checkpoint_retention_days" {

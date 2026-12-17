@@ -24,6 +24,10 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "parent_dns"
+}
+
 mock_provider "stripe" {}
 
 override_module {
@@ -43,6 +47,15 @@ override_resource {
   values = {
     id  = "waxtrail-staging-checkpoints-123456789012"
     arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+override_resource {
+  target          = aws_route53_zone.apex
+  override_during = plan
+  values = {
+    zone_id      = "Z09119392KWZHXQM8H1D2"
+    name_servers = ["ns-1.awsdns-00.com"]
   }
 }
 
