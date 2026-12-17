@@ -80,13 +80,17 @@ locals {
   ]
 }
 
+locals {
+  github_actions_deploy_subjects = ["${local.github_repository_subject}:environment:${var.environment}"]
+}
+
 module "github_actions_role" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/github-actions-role"
   version = "2.57.0"
 
   role_name = "${local.prefix}-github-actions-deploy"
 
-  subjects = ["${local.github_repository_subject}:environment:${var.environment}"]
+  subjects = local.github_actions_deploy_subjects
 
   policy_statements = concat([
     {

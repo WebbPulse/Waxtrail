@@ -1,0 +1,92 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+
+variables {
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "staging_deploy_role_trusts_only_the_staging_environment" {
+  command = plan
+
+  variables {
+    environment = "staging"
+  }
+
+  assert {
+    condition     = local.github_actions_deploy_subjects == ["repo:WebbPulse@185014056/Waxtrail@1489611435:environment:staging"]
+    error_message = "The staging deploy role must trust exactly the staging GitHub Environment and nothing else."
+  }
+}
+
+run "production_deploy_role_trusts_only_the_production_environment" {
+  command = plan
+
+  variables {
+    environment = "production"
+  }
+
+  assert {
+    condition     = local.github_actions_deploy_subjects == ["repo:WebbPulse@185014056/Waxtrail@1489611435:environment:production"]
+    error_message = "The production deploy role must trust exactly the production GitHub Environment and nothing else."
+  }
+}
