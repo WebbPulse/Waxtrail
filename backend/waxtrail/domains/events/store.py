@@ -390,7 +390,8 @@ def clear_dirty_marks(repository: Repository, tenant_id: str) -> int:
     prefix = f"{DIRTY_PREFIX}{tenant_id}#"
     cleared = 0
     for shard in range(DIRTY_SHARDS):
-        for key in repository.iter_query(Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY):
+        dirty = repository.query_pages(Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY)
+        for key in repository.iter_all(dirty, reason="cleanup-sweep"):
             if str(key["PK"]).startswith(prefix):
                 repository.delete({"PK": key["PK"], "SK": key["SK"]})
                 cleared += 1

@@ -488,11 +488,8 @@ class TenantKeyring:
         Returns:
             The receipt, with when the deletion stops being restorable.
         """
-        rows = [
-            row
-            for row in self._repo.iter_query(Key("pk").eq(kek_pk(org_id)), consistent=True)
-            if SHREDDED_AT not in row
-        ]
+        versions = self._repo.query_pages(Key("pk").eq(kek_pk(org_id)), consistent=True)
+        rows = [row for row in self._repo.iter_all(versions, reason="cleanup-sweep") if SHREDDED_AT not in row]
         shredded_at = self._now()
         self._repo.put({"pk": kek_pk(org_id), "sk": KEK_VERSION, SHREDDED_AT: shredded_at.isoformat()})
         for row in rows:

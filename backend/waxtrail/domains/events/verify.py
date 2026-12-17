@@ -431,14 +431,12 @@ class ChainVerifier:
             if not isinstance(stored, str):
                 return [], ChainBreak(seq=from_seq - 1, reason=MISSING_EVENT)
             start_hash = stored
-        items = [
-            dict(item)
-            for item in self._repo.iter_query(
-                Key("PK").eq(pk) & Key("SK").between(event_sk(from_seq), event_sk(end)),
-                consistent=True,
-                page_size=self._page_size,
-            )
-        ]
+        span = self._repo.query_pages(
+            Key("PK").eq(pk) & Key("SK").between(event_sk(from_seq), event_sk(end)),
+            consistent=True,
+            page_size=self._page_size,
+        )
+        items = [dict(item) for item in self._repo.iter_all(span, reason="completeness-check")]
         open_sealed = self._keyring.opener(tenant_id, purpose=EVENT_PURPOSE)
         expected = head if end == head.seq else _End(seq=end, hash=self._last_hash(items, end))
         try:

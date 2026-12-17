@@ -207,7 +207,8 @@ def test_concurrent_writers_to_one_stream_build_one_linear_chain() -> None:
         seqs = [seq for created in pool.map(write, range(writers)) for seq in created]
 
     repo = Repository(TABLE, prefix=prefix)
-    items = list(repo.iter_query(Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#"), consistent=True))
+    stream = repo.query_pages(Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#"), consistent=True)
+    items = list(repo.iter_all(stream, reason="completeness-check"))
     assert sorted(seqs) == list(range(1, len(items) + 1))
     assert len(items) > 0
     head = read_head(repo, "t_a", "ws_1")
@@ -251,11 +252,9 @@ def test_a_writer_that_loses_the_head_rechains_onto_the_winner() -> None:
     results = store.append_batch("t_a", [(0, validated()), (1, validated())], received_at=datetime.now(UTC))
 
     assert [results[0].seq, results[1].seq] == [2, 3]
-    items = list(
-        Repository(TABLE, prefix=prefix).iter_query(
-            Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#"), consistent=True
-        )
-    )
+    events = Repository(TABLE, prefix=prefix)
+    stream = events.query_pages(Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#"), consistent=True)
+    items = list(events.iter_all(stream, reason="completeness-check"))
     records = [plaintext(item) for item in items]
     assert records[0]["action"] == "issue.deleted"
     assert records[1]["prev_hash"] == records[0]["hash"]
@@ -471,4 +470,6 @@ def stored_events_by_repo(repo: Repository) -> list[dict[str, Any]]:
         The items in sequence order.
     """
     condition = Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#")
-    return [dict(item) for item in repo.iter_query(condition, consistent=True)]
+    return [
+        dict(item) for item in repo.iter_all(repo.query_pages(condition, consistent=True), reason="completeness-check")
+    ]
