@@ -24,6 +24,10 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "parent_dns"
+}
+
 override_module {
   target          = module.dynamodb
   override_during = plan

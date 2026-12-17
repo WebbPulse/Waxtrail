@@ -24,6 +24,10 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "parent_dns"
+}
+
 mock_provider "stripe" {}
 
 override_module {
