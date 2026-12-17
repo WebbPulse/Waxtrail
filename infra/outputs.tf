@@ -82,3 +82,23 @@ output "stripe_webhook_secret_parameter_name" {
   description = "SSM SecureString holding the Stripe webhook signing secret the webhook handler verifies with. Null when stripe_enabled is false."
   value       = try(module.stripe_billing[0].webhook_secret_parameter_name, null)
 }
+
+output "apex_zone_id" {
+  description = "Hosted zone id of the apex domain, null outside production"
+  value       = one(aws_route53_zone.apex[*].zone_id)
+}
+
+output "apex_zone_name_servers" {
+  description = "Name servers of the apex hosted zone, null outside production"
+  value       = one(aws_route53_zone.apex[*].name_servers)
+}
+
+output "staging_zone_id" {
+  description = "Hosted zone id of staging.<domain_name>, null outside staging and until WebbPulse-Platform delivers the delegation writer"
+  value       = module.staging_dns.zone_id
+}
+
+output "staging_zone_name_servers" {
+  description = "Name servers of the staging.<domain_name> zone, the values of its NS delegation in the parent; null whenever staging_zone_id is"
+  value       = module.staging_dns.name_servers
+}

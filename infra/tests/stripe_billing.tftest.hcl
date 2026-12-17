@@ -46,6 +46,15 @@ override_resource {
   }
 }
 
+override_resource {
+  target          = aws_route53_zone.apex
+  override_during = plan
+  values = {
+    zone_id      = "Z09119392KWZHXQM8H1D2"
+    name_servers = ["ns-1.awsdns-00.com"]
+  }
+}
+
 variables {
   aws_account_id            = "123456789012"
   checkpoint_retention_days = 1
