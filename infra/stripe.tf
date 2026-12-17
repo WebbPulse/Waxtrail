@@ -77,16 +77,13 @@ locals {
 
 module "stripe_billing" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/stripe-billing"
-  version = "2.60.0"
+  version = "2.83.0"
   count   = var.stripe_enabled ? 1 : 0
 
   product           = local.project
   environment       = var.environment
   stripe_account_id = var.stripe_account_id
   live_mode         = var.environment == "production"
-
-  stripe_webhook_url                   = module.tenant_foundation.stripe_webhook_url
-  stripe_webhook_secret_parameter_name = module.tenant_foundation.stripe_webhook_secret_parameter_name
 
   products = local.stripe_products
   meters   = local.stripe_meters
