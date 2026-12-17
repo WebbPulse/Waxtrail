@@ -75,7 +75,7 @@ resource "aws_kms_alias" "root_signing" {
 
 module "daily_root_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-function"
-  version = "2.57.0"
+  version = "2.83.0"
 
   function_name = local.daily_root_function_name
   description   = "Anchors every Waxtrail stream's latest checkpoint in one signed daily Merkle root."

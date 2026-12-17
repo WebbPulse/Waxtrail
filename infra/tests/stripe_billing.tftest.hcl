@@ -30,6 +30,14 @@ mock_provider "aws" {
 
 mock_provider "stripe" {}
 
+override_data {
+  target          = module.api_lambda.data.aws_lambda_function.api_live
+  override_during = plan
+  values = {
+    version = "$LATEST"
+  }
+}
+
 override_module {
   target          = module.tenant_foundation
   override_during = plan

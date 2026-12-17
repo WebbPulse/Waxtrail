@@ -24,7 +24,7 @@ resource "aws_route53_zone" "apex" {
 
 module "staging_dns" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/staging-dns"
-  version = "2.57.0"
+  version = "2.83.0"
 
   providers = {
     aws        = aws
