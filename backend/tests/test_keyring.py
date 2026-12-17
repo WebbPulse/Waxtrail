@@ -149,7 +149,8 @@ def test_ensure_org_key_is_idempotent_across_keyrings(keys_table: Repository, km
 
     assert first == second
     assert kms.generated == 1
-    assert len(list(keys_table.iter_query(Key("pk").eq(kek_pk("t_a")), consistent=True))) == 1
+    versions = keys_table.query_pages(Key("pk").eq(kek_pk("t_a")), consistent=True)
+    assert len(list(keys_table.iter_all(versions, reason="completeness-check"))) == 1
 
 
 def test_another_instance_opens_what_one_instance_sealed(keys_table: Repository, kms: CountingKms) -> None:
