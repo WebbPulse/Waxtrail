@@ -6,10 +6,15 @@ tenant id. Managing keys needs `org:manage`, the shared tenancy permission the `
 create, rotate and revoke is first recorded as an audit event in the tenant's stream, and the
 key is written or revoked only once that event is stored. Revoking a key also revokes every
 live key it minted, so a leaked admin key leaves no working key behind.
+
+A revocation is the one change that goes ahead unrecorded, and only when the tenant's
+encryption key can never seal the event: a leaked key must always be revocable. The missing
+event is logged as an error and counted in `KeyRevocationUnrecorded`, which has an alarm.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Final
@@ -18,14 +23,24 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 from webbpulse.identity.api_key_routes import ApiKeyPrincipal
 from webbpulse.identity.api_key_routes import router as api_key_router
+from webbpulse.metrics import emit
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.domains.api_keys.audit import record_key_event
 from waxtrail.domains.api_keys.lineage import minted_by
 from waxtrail.domains.events.auth import Principal, api_key_store, authenticate
 from waxtrail.domains.events.router import event_store
+from waxtrail.metrics import METRIC_NAMESPACE
+from waxtrail.sealing import UnreadableTenantKeyError
+from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
     from webbpulse.identity.api_key_routes import ApiKeyEvent
+
+_LOG: Final = logging.getLogger(__name__)
+
+UNRECORDED_METRIC: Final = "KeyRevocationUnrecorded"
+"""Counts revocations made without their audit event, because the tenant's key cannot seal one."""
 
 GRANTABLE_SCOPES: Final = frozenset({"events:read", "events:write", "org:manage"})
 """The scopes a key minted here may carry."""
@@ -81,6 +96,38 @@ async def append_change(change: ApiKeyEvent) -> None:
         )
 
 
+async def append_revocation(change: ApiKeyEvent) -> None:
+    """Append a revocation to the tenant's audit stream, or report that it can never be recorded.
+
+    Args:
+        change: The revocation about to be made.
+
+    Raises:
+        HTTPException: 503 with `Retry-After` when the tenant's stream was too busy, which
+            aborts the revocation so it can be retried and recorded.
+    """
+    try:
+        await append_change(change)
+    except (OrgShredded, UnreadableTenantKeyError) as error:
+        _LOG.exception(
+            "Revoking key %s of tenant %s, asked by %s, without an audit event: %s",
+            change.record.revoke_handle,
+            change.tenant_id,
+            change.principal.created_by,
+            type(error).__name__,
+        )
+        emit(
+            namespace=METRIC_NAMESPACE,
+            metrics={UNRECORDED_METRIC: 1},
+            dimensions={"Environment": get_settings().environment},
+            properties={
+                "tenant_id": change.tenant_id,
+                "key_id": change.record.revoke_handle,
+                "reason": type(error).__name__,
+            },
+        )
+
+
 async def record_change(change: ApiKeyEvent) -> None:
     """Record a key change before the shared router makes it, revoking a revoked key's descendants first.
 
@@ -97,8 +144,10 @@ async def record_change(change: ApiKeyEvent) -> None:
         store = api_key_store()
         keys = await run_in_threadpool(store.list_for_tenant, change.tenant_id)
         for minted in minted_by(change.record, keys, caller_id=change.principal.created_by, now=datetime.now(UTC)):
-            await append_change(replace(change, record=minted))
+            await append_revocation(replace(change, record=minted))
             await run_in_threadpool(store.revoke, minted.key_hash)
+        await append_revocation(change)
+        return
     await append_change(change)
 
 

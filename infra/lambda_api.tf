@@ -142,3 +142,17 @@ resource "terraform_data" "event_table_append_only" {
     }
   }
 }
+
+resource "aws_cloudwatch_metric_alarm" "unrecorded_key_revocations" {
+  alarm_name          = "${module.api_lambda.function_name}-unrecorded-key-revocations"
+  alarm_description   = "An API key was revoked without its audit event, because the tenant's encryption key cannot seal one. The API function's error log starting \"Revoking key\" names the tenant, the key id and the reason."
+  namespace           = "Waxtrail"
+  metric_name         = "KeyRevocationUnrecorded"
+  dimensions          = { Environment = var.environment }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+}

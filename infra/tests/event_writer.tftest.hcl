@@ -235,3 +235,27 @@ run "failed_checkpoints_raise_an_alarm" {
     error_message = "The alarm period follows the checkpoint interval, and a quiet run that emits nothing is not a failure."
   }
 }
+
+run "unrecorded_key_revocations_raise_an_alarm" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.unrecorded_key_revocations.namespace == "Waxtrail"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.metric_name == "KeyRevocationUnrecorded"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.dimensions["Environment"] == "staging"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.statistic == "Sum"
+    )
+    error_message = "The alarm must watch the KeyRevocationUnrecorded count the API emits for this environment."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.unrecorded_key_revocations.threshold == 0
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.evaluation_periods == 1
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.treat_missing_data == "notBreaching"
+    )
+    error_message = "One unrecorded revocation must raise the alarm, and none at all must not."
+  }
+}
