@@ -120,6 +120,7 @@ jobs:
       contents: read
     with:
       zizmor-audits: template-injection
+      zizmor-enforce: true
 
   dependency-pins:
     name: Dependency pins
