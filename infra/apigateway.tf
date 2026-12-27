@@ -39,7 +39,7 @@ module "api" {
   throttling_burst_limit = 200
   throttling_rate_limit  = 100
 
-  access_log_retention_days = 7
+  access_log_retention_days = local.request_log_retention_days
 
   lambda_permission_statement_id = "AllowAPIGatewayInvoke"
 

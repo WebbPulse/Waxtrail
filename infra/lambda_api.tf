@@ -112,7 +112,7 @@ module "api_lambda" {
     }
   }
 
-  log_retention_days    = 7
+  log_retention_days    = local.request_log_retention_days
   log_format            = "JSON"
   application_log_level = "INFO"
   system_log_level      = "INFO"
@@ -155,4 +155,5 @@ resource "aws_cloudwatch_metric_alarm" "unrecorded_key_revocations" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = [module.alarms.sns_topic_arn]
 }

@@ -123,6 +123,7 @@ resource "aws_cloudwatch_metric_alarm" "daily_root_failures" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = [module.alarms.sns_topic_arn]
 }
 
 resource "aws_iam_role" "daily_root_scheduler" {
