@@ -86,10 +86,7 @@ module "daily_root_lambda" {
   memory_size   = 512
   timeout       = 900
 
-  code = {
-    s3_bucket = local.lambda_artifact_bucket_name
-    s3_key    = var.bootstrap_artifact_s3_key
-  }
+  bootstrap_package = local.lambda_bootstrap_package
 
   environment_variables = {
     ENVIRONMENT           = var.environment
