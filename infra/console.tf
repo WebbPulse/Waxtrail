@@ -26,7 +26,7 @@ module "console" {
   count = local.console_count
 
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/spa-frontend"
-  version = "2.97.0"
+  version = "2.98.0"
 
   name = "${local.prefix}-console"
 
