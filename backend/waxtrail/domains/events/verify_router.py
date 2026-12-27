@@ -20,7 +20,7 @@ from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_read
-from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints, Verification
+from waxtrail.domains.events.verify import ChainBreak, ChainVerifier, CheckpointMatch, S3Checkpoints, Verification
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
@@ -102,6 +102,45 @@ def chain_verifier() -> ChainVerifier:
     return ChainVerifier(repository(settings), keyring, checkpoints)
 
 
+def checkpoint_out(match: CheckpointMatch | None) -> CheckpointOut | None:
+    """Render the checkpoint a chain was compared against.
+
+    Args:
+        match: The comparison, or None when there was none.
+
+    Returns:
+        The rendered checkpoint, or None.
+    """
+    if match is None:
+        return None
+    return CheckpointOut(
+        seq=match.checkpoint.seq,
+        hash=match.checkpoint.hash,
+        anchored_at=match.checkpoint.anchored_at,
+        matches=match.matches,
+    )
+
+
+def broken_link_out(broken: ChainBreak | None) -> BrokenLinkOut | None:
+    """Render where a chain broke.
+
+    Args:
+        broken: The break, or None for an intact chain.
+
+    Returns:
+        The rendered break, or None.
+    """
+    if broken is None:
+        return None
+    return BrokenLinkOut(
+        seq=broken.seq,
+        reason=broken.reason,
+        event_id=broken.event_id,
+        expected_hash=broken.expected_hash,
+        actual_hash=broken.actual_hash,
+    )
+
+
 def _response(organization_id: str, verification: Verification) -> VerifyResponse:
     """Render a verification.
 
@@ -112,8 +151,6 @@ def _response(organization_id: str, verification: Verification) -> VerifyRespons
     Returns:
         The response body.
     """
-    match = verification.checkpoint
-    broken = verification.chain_break
     return VerifyResponse(
         ok=verification.ok,
         organization_id=organization_id,
@@ -121,23 +158,8 @@ def _response(organization_id: str, verification: Verification) -> VerifyRespons
         from_seq=verification.from_seq,
         to_seq=verification.to_seq,
         checked=verification.checked,
-        checkpoint=None
-        if match is None
-        else CheckpointOut(
-            seq=match.checkpoint.seq,
-            hash=match.checkpoint.hash,
-            anchored_at=match.checkpoint.anchored_at,
-            matches=match.matches,
-        ),
-        broken_link=None
-        if broken is None
-        else BrokenLinkOut(
-            seq=broken.seq,
-            reason=broken.reason,
-            event_id=broken.event_id,
-            expected_hash=broken.expected_hash,
-            actual_hash=broken.actual_hash,
-        ),
+        checkpoint=checkpoint_out(verification.checkpoint),
+        broken_link=broken_link_out(verification.chain_break),
         next_from_seq=verification.next_from_seq,
     )
 

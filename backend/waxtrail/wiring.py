@@ -45,8 +45,9 @@ def _events_routers() -> Sequence[APIRouter]:
     from waxtrail.domains.events.query_router import router as query_router  # noqa: PLC0415
     from waxtrail.domains.events.router import router  # noqa: PLC0415
     from waxtrail.domains.events.verify_router import router as verify_router  # noqa: PLC0415
+    from waxtrail.domains.events.verify_runs_router import router as verify_runs_router  # noqa: PLC0415
 
-    return [router, query_router, facets_router, verify_router, proof_router]
+    return [router, query_router, facets_router, verify_router, verify_runs_router, proof_router]
 
 
 def _identity_routers() -> Sequence[APIRouter]:

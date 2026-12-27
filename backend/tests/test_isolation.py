@@ -419,6 +419,7 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
             bodies={
                 ("POST", "/v1/events"): {"events": [event]},
                 ("POST", "/v1/exports"): EXPORT_BODY,
+                ("POST", "/v1/verify-runs"): {**ORGANIZATION_QUERY},
                 ("POST", "/v1/workload-identities"): IDENTITY_BODY,
                 ("POST", "/v1/api-keys"): {"name": "intruder", "scopes": ["events:read"]},
             },
@@ -464,6 +465,7 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
         IsolationCase(method="GET", path="/v1/events", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/facets", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(method="GET", path="/v1/verify-runs", query=lambda _: ORGANIZATION_QUERY),
     )
 
 
