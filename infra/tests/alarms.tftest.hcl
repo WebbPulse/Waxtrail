@@ -126,6 +126,22 @@ override_resource {
   }
 }
 
+override_resource {
+  target          = module.api_certificate.aws_acm_certificate.this
+  override_during = plan
+  values = {
+    arn = "arn:aws:acm:us-west-2:123456789012:certificate/22222222-2222-2222-2222-222222222222"
+    domain_validation_options = [
+      {
+        domain_name           = "api.waxtrail.dev"
+        resource_record_name  = "_validation.api.waxtrail.dev."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_validation.acm-validations.aws."
+      },
+    ]
+  }
+}
+
 variables {
   aws_account_id            = "123456789012"
   checkpoint_retention_days = 1
