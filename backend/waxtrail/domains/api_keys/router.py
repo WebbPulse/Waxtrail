@@ -4,11 +4,13 @@ The caller is a Waxtrail API key, and the tenant is always that key's own: no ro
 tenant id. Managing keys needs `org:manage`, the shared tenancy permission the `owner` and
 `admin` roles hold, and a minted key may carry only scopes its minter already holds. Each
 create, rotate and revoke is first recorded as an audit event in the tenant's stream, and the
-key is written or revoked only once that event is stored.
+key is written or revoked only once that event is stored. Revoking a key also revokes every
+live key it minted, so a leaked admin key leaves no working key behind.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Final
 
@@ -18,6 +20,7 @@ from webbpulse.identity.api_key_routes import ApiKeyPrincipal
 from webbpulse.identity.api_key_routes import router as api_key_router
 
 from waxtrail.domains.api_keys.audit import record_key_event
+from waxtrail.domains.api_keys.lineage import minted_by
 from waxtrail.domains.events.auth import Principal, api_key_store, authenticate
 from waxtrail.domains.events.router import event_store
 
@@ -59,8 +62,8 @@ def key_manager(caller: Annotated[Principal, Depends(authenticate)]) -> ApiKeyPr
     )
 
 
-async def record_change(change: ApiKeyEvent) -> None:
-    """Append a key change to the tenant's audit stream before the shared router makes it.
+async def append_change(change: ApiKeyEvent) -> None:
+    """Append a key change to the tenant's audit stream.
 
     Args:
         change: The change about to be made.
@@ -76,6 +79,27 @@ async def record_change(change: ApiKeyEvent) -> None:
             detail="The change could not be recorded in the audit stream. Retry it.",
             headers={"Retry-After": str(STREAM_BUSY_RETRY_SECONDS)},
         )
+
+
+async def record_change(change: ApiKeyEvent) -> None:
+    """Record a key change before the shared router makes it, revoking a revoked key's descendants first.
+
+    Each descendant is recorded and then revoked before the key itself, so a request aborted
+    part way can be retried and picks up where it stopped.
+
+    Args:
+        change: The change about to be made.
+
+    Raises:
+        HTTPException: 503 with `Retry-After` when the tenant's stream was too busy.
+    """
+    if change.change == "revoked":
+        store = api_key_store()
+        keys = await run_in_threadpool(store.list_for_tenant, change.tenant_id)
+        for minted in minted_by(change.record, keys, caller_id=change.principal.created_by, now=datetime.now(UTC)):
+            await append_change(replace(change, record=minted))
+            await run_in_threadpool(store.revoke, minted.key_hash)
+    await append_change(change)
 
 
 def build_router() -> APIRouter:
