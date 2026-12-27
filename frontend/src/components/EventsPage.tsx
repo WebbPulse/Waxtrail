@@ -2,8 +2,8 @@
  * The events page: the filters, the list and the open event beside it.
  */
 
-import { useInfiniteList } from '@webbpulse/api-client/react';
-import { Button, EmptyState, LoadError, SkeletonRows, Spinner } from '@webbpulse/ui';
+import { useInfiniteList, usePolledQuery } from '@webbpulse/api-client/react';
+import { Button, CopyButton, EmptyState, LoadError, SkeletonRows, Spinner } from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
@@ -22,6 +22,34 @@ import { readFilters, toEventFilters, writeFilters } from './filters';
 
 /** The search parameter naming the open event by its sequence. */
 export const EVENT_PARAM = 'event';
+
+/** How often an open event is read again. It never changes, so rarely. */
+const EVENT_REREAD_MS = 86_400_000;
+
+/**
+ * Reads the sequence of the open event from the address.
+ *
+ * @param params - The address's search parameters.
+ * @returns The sequence, NaN when it cannot be one, or null when no event is open.
+ */
+function readSeq(params: URLSearchParams): number | null {
+  const value = params.get(EVENT_PARAM);
+  if (value === null) {
+    return null;
+  }
+  const seq = /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(seq) ? seq : NaN;
+}
+
+/**
+ * Builds the address that opens an event on its own, without the filters.
+ *
+ * @param seq - The event's sequence.
+ * @returns The absolute address.
+ */
+function eventLink(seq: number): string {
+  return new URL(`/events?${EVENT_PARAM}=${String(seq)}`, window.location.origin).href;
+}
 
 /** Props of {@link OpenEvent}. */
 interface OpenEventProps {
@@ -116,7 +144,8 @@ export function EventsPage() {
   const [generation, setGeneration] = useState(0);
   const applied = readFilters(params);
   const filtersKey = writeFilters(applied).toString();
-  const selectedSeq = params.has(EVENT_PARAM) ? Number(params.get(EVENT_PARAM)) : null;
+  const selectedSeq = readSeq(params);
+  const readable = selectedSeq !== null && !Number.isNaN(selectedSeq);
   const { items, error, hasMore, isLoading, isFetchingNext, retry, sentinelRef } =
     useInfiniteList<AuditEvent>({
       queryKey: ['events', id, organizationId, filtersKey, generation],
@@ -124,6 +153,19 @@ export function EventsPage() {
         api.listEvents(organizationId, toEventFilters(applied), cursor, signal),
     });
   const events = items ?? [];
+  const listed = events.find((event) => event.seq === selectedSeq);
+  const linked = usePolledQuery<{ event: AuditEvent | null }>(
+    async ({ signal }) => ({
+      event: await api.readEvent(organizationId, Number(selectedSeq), signal),
+    }),
+    {
+      queryKey: ['event', id, organizationId, String(selectedSeq)],
+      enabled: readable && !listed && !isLoading,
+      intervalMs: EVENT_REREAD_MS,
+    },
+  );
+  const selected = listed ?? linked.data?.event;
+  const missing = !listed && (linked.data?.event === null || !readable);
   const stale = hasStatus(error, 400) && events.length > 0;
   const pane = useRef<HTMLElement>(null);
   const opened = useRef<number | null>(null);
@@ -143,8 +185,6 @@ export function EventsPage() {
   function startAgain(): void {
     setGeneration(generation + 1);
   }
-
-  const selected = events.find((event) => event.seq === selectedSeq);
 
   /**
    * Opens an event, or closes the open one.
@@ -237,22 +277,41 @@ export function EventsPage() {
       </div>
       {selectedSeq === null ? null : (
         <aside ref={pane} tabIndex={-1} className="wt-detail-pane" aria-label="Open event">
-          <Button
-            className="wt-close"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              open(null);
-            }}
-          >
-            Close
-          </Button>
+          <div className="wt-detail-actions">
+            {selected ? (
+              <CopyButton
+                key={selected.seq}
+                value={eventLink(selected.seq)}
+                label="Copy link"
+                variant="ghost"
+                size="sm"
+              />
+            ) : null}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                open(null);
+              }}
+            >
+              Close
+            </Button>
+          </div>
           {selected ? <OpenEvent key={selected.id} event={selected} zone={zone} /> : null}
-          {!selected && isLoading ? <Spinner label="Loading the event" /> : null}
-          {!selected && !isLoading ? (
+          {!selected && !missing && !linked.error ? <Spinner label="Loading the event" /> : null}
+          {missing ? (
             <EmptyState
-              title={`Event ${params.get(EVENT_PARAM) ?? ''} is not in this list`}
-              message="It may be older than the events loaded so far, or hidden by the filters. Scroll further back or clear the filters."
+              title={readable ? `Event ${formatNumber(selectedSeq)} not found` : 'Event not found'}
+              message="This organization has no event with that number. Check the link and the organization ID."
+            />
+          ) : null}
+          {!selected && !missing && linked.error ? (
+            <LoadError
+              message={explain(linked.error, 'The event could not be loaded.')}
+              retrying={linked.isFetching}
+              onRetry={() => {
+                void linked.refetch();
+              }}
             />
           ) : null}
         </aside>

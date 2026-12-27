@@ -406,10 +406,11 @@ pre {
   background: var(--wp-color-surface);
 }
 
-.wt-close {
-  position: absolute;
-  top: 1rem;
-  right: 1rem;
+.wt-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
+  gap: 0.25rem;
 }
 
 .wt-detail {
@@ -419,7 +420,6 @@ pre {
 
 .wt-detail header {
   display: grid;
-  padding-right: 4rem;
   gap: 0.25rem;
 }
 
