@@ -29,6 +29,17 @@ export const FILTER_LABELS: Readonly<Record<FilterParam, string>> = {
 };
 
 /**
+ * Reads one filter from the address, without the spaces around it.
+ *
+ * @param params - The address's search parameters.
+ * @param name - The filter to read.
+ * @returns The trimmed value, empty when it is unset or only spaces.
+ */
+function readParam(params: URLSearchParams, name: FilterParam): string {
+  return (params.get(name) ?? '').trim();
+}
+
+/**
  * Tells whether the address names a target ID without its type. The API needs
  * both, so that ID filters nothing.
  *
@@ -36,9 +47,7 @@ export const FILTER_LABELS: Readonly<Record<FilterParam, string>> = {
  * @returns True when the target ID stands alone.
  */
 export function hasLoneTargetId(params: URLSearchParams): boolean {
-  return (
-    (params.get('target_id') ?? '').trim() !== '' && (params.get('target_type') ?? '').trim() === ''
-  );
+  return readParam(params, 'target_id') !== '' && readParam(params, 'target_type') === '';
 }
 
 /**
@@ -49,12 +58,12 @@ export function hasLoneTargetId(params: URLSearchParams): boolean {
  */
 export function readFilters(params: URLSearchParams): FilterValues {
   return {
-    actor: params.get('actor') ?? '',
-    action: params.get('action') ?? '',
-    target_type: params.get('target_type') ?? '',
-    target_id: hasLoneTargetId(params) ? '' : (params.get('target_id') ?? ''),
-    from: toInstant(params.get('from') ?? '', 'local'),
-    to: toInstant(params.get('to') ?? '', 'local'),
+    actor: readParam(params, 'actor'),
+    action: readParam(params, 'action'),
+    target_type: readParam(params, 'target_type'),
+    target_id: hasLoneTargetId(params) ? '' : readParam(params, 'target_id'),
+    from: toInstant(readParam(params, 'from'), 'local'),
+    to: toInstant(readParam(params, 'to'), 'local'),
   };
 }
 
