@@ -13,6 +13,7 @@ import pytest
 from botocore.credentials import Credentials
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
+from webbpulse.identity.api_keys import DynamoApiKeyStore
 from webbpulse.identity.workload import (
     AUDIENCE_HEADER,
     AwsWorkloadVerifier,
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from mypy_boto3_dynamodb.service_resource import Table
+    from webbpulse.identity.api_keys import ApiKeyRecord
+
+    from waxtrail.domains.workloads.store import WorkloadIdentity
 
 AUDIENCE: Final = "https://api.waxtrail.test"
 ACCOUNT: Final = "123456789012"
@@ -468,6 +472,106 @@ def test_revoking_a_key_removes_the_identities_it_and_its_descendants_registered
     items = client.get("/v1/workload-identities", headers=admin).json()["items"]
     assert [item["identity_id"] for item in items] == [kept]
     assert ingest(client, token).status_code == 401
+
+
+def leak(client: TestClient, admin: dict[str, str]) -> tuple[str, dict[str, str]]:
+    """Mint an admin key that is about to be revoked.
+
+    Args:
+        client: The test client.
+        admin: The Authorization header of the key minting it.
+
+    Returns:
+        The key's id and its Authorization header.
+    """
+    created = create(client, admin, scopes=("org:manage", "events:write")).json()
+    return created["key_id"], {"Authorization": f"Bearer {created['secret']}"}
+
+
+def test_key_being_revoked_cannot_register_an_identity(
+    client: TestClient, admin: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An identity asked for after the sweep and before the key is revoked is refused."""
+    key_id, leaked = leak(client, admin)
+    revoke = DynamoApiKeyStore.revoke
+    raced: list[int] = []
+
+    def register_then_revoke(
+        store: DynamoApiKeyStore, key_hash: str, *, revoked_at: str | None = None
+    ) -> ApiKeyRecord | None:
+        """Register with the leaked key just before it is revoked."""
+        raced.append(trust(client, leaked).status_code)
+        return revoke(store, key_hash, revoked_at=revoked_at)
+
+    monkeypatch.setattr(DynamoApiKeyStore, "revoke", register_then_revoke)
+
+    assert client.delete(f"/v1/api-keys/{key_id}", headers=admin).status_code == 204
+
+    assert raced == [401]
+    assert client.get("/v1/workload-identities", headers=admin).json() == {"items": []}
+
+
+def test_registration_overtaken_by_its_keys_revocation_stores_nothing(
+    client: TestClient, table: Table, admin: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A registration already past its checks when the key is revoked is refused, and its stream says so."""
+    key_id, leaked = leak(client, admin)
+    add = WorkloadStore.add
+
+    def revoke_then_add(store: WorkloadStore, identity: WorkloadIdentity) -> None:
+        """Revoke the leaked key just before the identity is stored."""
+        assert client.delete(f"/v1/api-keys/{key_id}", headers=admin).status_code == 204
+        add(store, identity)
+
+    monkeypatch.setattr(WorkloadStore, "add", revoke_then_add)
+
+    assert trust(client, leaked).status_code == 401
+
+    assert client.get("/v1/workload-identities", headers=admin).json() == {"items": []}
+    actions = [event["action"] for event in key_events(table, TENANT_A) if "workload" in event["action"]]
+    assert actions == ["waxtrail.workload_identity.created", "waxtrail.workload_identity.removed"]
+
+
+def test_revocation_looks_again_for_keys_its_first_look_missed(
+    client: TestClient, admin: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A descendant the key index had not caught up with is revoked with its identity."""
+    key_id, leaked = leak(client, admin)
+    child_id, child = leak(client, leaked)
+    trust(client, child)
+    listed = DynamoApiKeyStore.list_for_tenant
+    looks: list[int] = []
+
+    def lagging(store: DynamoApiKeyStore, tenant_id: str) -> list[ApiKeyRecord]:
+        """Leave the child out of the first listing."""
+        looks.append(1)
+        records = listed(store, tenant_id)
+        return [record for record in records if len(looks) > 1 or record.revoke_handle != child_id]
+
+    monkeypatch.setattr(DynamoApiKeyStore, "list_for_tenant", lagging)
+
+    assert client.delete(f"/v1/api-keys/{key_id}", headers=admin).status_code == 204
+
+    assert client.get("/v1/workload-identities", headers=admin).json() == {"items": []}
+    assert client.get("/v1/workload-identities", headers=child).status_code == 401
+
+
+def test_key_minted_while_its_minter_is_revoked_does_not_work(
+    client: TestClient, admin: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key stored after its minter's revocation is revoked too, so it cannot register anything."""
+    key_id, leaked = leak(client, admin)
+    put = DynamoApiKeyStore.put
+
+    def revoke_then_put(store: DynamoApiKeyStore, record: ApiKeyRecord) -> None:
+        """Revoke the minter just before the new key is stored."""
+        assert client.delete(f"/v1/api-keys/{key_id}", headers=admin).status_code == 204
+        put(store, record)
+
+    monkeypatch.setattr(DynamoApiKeyStore, "put", revoke_then_put)
+    _, late = leak(client, leaked)
+
+    assert trust(client, late).status_code == 401
 
 
 def test_identity_can_be_removed_after_the_tenant_was_shredded(

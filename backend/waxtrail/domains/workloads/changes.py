@@ -11,10 +11,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
 from fastapi import HTTPException, status
+from webbpulse.messages import unauthenticated
 from webbpulse.metrics import emit
 from webbpulse.tenancy import OrgShredded
 
 from waxtrail.domains.workloads.audit import record_identity_event
+from waxtrail.domains.workloads.store import KeyClosedError
 from waxtrail.metrics import METRIC_NAMESPACE, UNRECORDED_METRIC
 from waxtrail.sealing import UnreadableTenantKeyError
 from waxtrail.settings import get_settings
@@ -46,8 +48,39 @@ def _require_recorded(result: WriteResult) -> None:
         )
 
 
+def _closed() -> HTTPException:
+    """Build the refusal of a key that is being revoked.
+
+    Returns:
+        The same 401 a revoked key gets.
+    """
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=unauthenticated(),
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def require_open(workloads: WorkloadStore, tenant_id: str, key_id: str) -> None:
+    """Refuse to create anything with an API key that is being revoked.
+
+    Args:
+        workloads: The store holding the closed keys' marks.
+        tenant_id: The tenant.
+        key_id: The id of the key asking.
+
+    Raises:
+        HTTPException: 401 when the key's revocation has begun.
+    """
+    if workloads.is_closed(tenant_id, key_id):
+        raise _closed()
+
+
 def register(workloads: WorkloadStore, events: EventStore, identity: WorkloadIdentity) -> None:
-    """Record and then store a new identity.
+    """Record and then store a new identity, unless the key asking is being revoked.
+
+    A key closed between the two leaves a recorded creation with no identity, so the removal
+    is recorded as well.
 
     Args:
         workloads: The identity store.
@@ -55,13 +88,19 @@ def register(workloads: WorkloadStore, events: EventStore, identity: WorkloadIde
         identity: The identity.
 
     Raises:
-        HTTPException: 503 with `Retry-After` when the tenant's stream was too busy.
+        HTTPException: 401 when the key is being revoked, or 503 with `Retry-After` when the
+            tenant's stream was too busy.
         OrgShredded: When the tenant's keys were destroyed, so nothing can be recorded.
     """
+    require_open(workloads, identity.tenant_id, identity.created_by)
     _require_recorded(
         record_identity_event(events, identity, "created", actor_id=identity.created_by, occurred_at=datetime.now(UTC))
     )
-    workloads.add(identity)
+    try:
+        workloads.add(identity)
+    except KeyClosedError as error:
+        remove(workloads, events, identity, actor_id=identity.created_by)
+        raise _closed() from error
 
 
 def remove(workloads: WorkloadStore, events: EventStore, identity: WorkloadIdentity, *, actor_id: str) -> None:
