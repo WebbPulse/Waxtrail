@@ -28,6 +28,8 @@ locals {
   api_host = local.environment_zone_enabled ? "api.${local.environment_domain}" : null
 
   workload_audience = local.api_host == null ? null : "https://${local.api_host}"
+
+  default_api_endpoint_disabled = local.staging_zone_enabled
 }
 
 module "api_certificate" {
@@ -76,6 +78,8 @@ module "api" {
   certificate_arn    = local.environment_zone_enabled ? module.api_certificate.certificate_arn : null
   zone_id            = local.environment_zone_enabled ? local.environment_zone_id : null
   dns_record_enabled = local.environment_zone_enabled
+
+  disable_execute_api_endpoint = local.default_api_endpoint_disabled
 
   access_log_format = {
     requestId               = "$context.requestId"
