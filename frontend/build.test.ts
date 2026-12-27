@@ -42,4 +42,12 @@ describe('the built console', () => {
     },
     60_000,
   );
+
+  it('calls the API on its own origin and names no other', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const code = await builtCode('production');
+    expect(code).toMatch(/defaultApiBaseUrl:\s*window\.location\.origin/);
+    expect(code).not.toMatch(/localhost:\d/);
+    expect(code).not.toMatch(/https?:\/\/[^"'`\s]*(execute-api|waxtrail\.dev)/);
+  }, 60_000);
 });
