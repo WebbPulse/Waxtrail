@@ -22,6 +22,8 @@ export interface Session {
   organizationId: string;
   /** The API, carrying the session's key. */
   api: WaxtrailApi;
+  /** Tells whether a listed key's visible prefix starts the session's own key. */
+  isOwnPrefix: (prefix: string) => boolean;
   /** Forgets the key. */
   signOut: () => void;
 }

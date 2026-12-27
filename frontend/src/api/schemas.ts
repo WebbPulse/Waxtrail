@@ -94,3 +94,36 @@ export const VerificationSchema = z.object({
 
 /** What the API found when it recomputed part of an organization's hash chain. */
 export type Verification = z.infer<typeof VerificationSchema>;
+
+/** What a key may do. */
+export const ScopeSchema = z.enum(['events:write', 'events:read', 'org:manage']);
+
+/** What a key may do. */
+export type Scope = z.infer<typeof ScopeSchema>;
+
+/** One API key as the API lists it, without its secret. */
+export const ApiKeySchema = z.object({
+  key_id: z.string(),
+  name: z.string(),
+  prefix: z.string(),
+  scopes: z.array(z.string()),
+  created_at: z.string(),
+  expires_at: z.string().nullable(),
+  last_used_at: z.string(),
+  revoked_at: z.string(),
+});
+
+/** One API key as the API lists it, without its secret. */
+export type ApiKey = z.infer<typeof ApiKeySchema>;
+
+/** One page of API keys. */
+export const ApiKeyPageSchema = z.object({
+  items: z.array(ApiKeySchema),
+  next_cursor: z.string().nullish(),
+});
+
+/** A key at the one moment the API answers with its secret. */
+export const MintedKeySchema = ApiKeySchema.extend({ secret: z.string() });
+
+/** A key at the one moment the API answers with its secret. */
+export type MintedKey = z.infer<typeof MintedKeySchema>;

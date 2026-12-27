@@ -38,6 +38,7 @@ export function Layout({ sampleData }: LayoutProps) {
         {session ? (
           <nav aria-label="Main">
             <NavLink to="/events">Events</NavLink>
+            <NavLink to="/keys">Keys</NavLink>
           </nav>
         ) : null}
         <div className="wt-top-end">
