@@ -7,13 +7,14 @@ import { clearPolledQueryCache } from '@webbpulse/api-client/react';
 import { useState } from 'react';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 
-import { hasStatus } from './api/errors';
-import { createWaxtrailApi } from './api/waxtrail';
+import { createWaxtrailApi, type WaxtrailApi } from './api/waxtrail';
 import { EventsPage } from './components/EventsPage';
 import { KeysPage } from './components/KeysPage';
 import { Layout } from './components/Layout';
+import { OrganizationPage, OrganizationsPage } from './components/OrganizationPages';
+import { canManageKeys, canReadEvents, EVENTS_PATH, KEYS_PATH } from './components/organizations';
 import { SignInPage } from './components/SignInPage';
-import { SessionContext, type Credentials, type Session } from './session';
+import { SessionContext, type Session } from './session';
 
 /** Props of {@link App}. */
 export interface AppProps {
@@ -42,32 +43,38 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
   }
 
   /**
-   * Tries the credentials and starts a session when the API accepts the key.
-   * A 409 still opens one: the key is good, and the reader needs the chain check.
+   * Reads the key's identity again, unless its session has ended meanwhile.
+   *
+   * @param id - The session the answer belongs to.
+   * @param api - The session's API.
+   */
+  async function refreshIdentity(id: string, api: WaxtrailApi): Promise<void> {
+    const identity = await api.identify();
+    setSession((current) => (current?.id === id ? { ...current, identity } : current));
+  }
+
+  /**
+   * Asks the API who the key is, and starts a session when it answers.
    * Requests carry the console's own cookies, because the staging access gate
    * reads its sign-in from one. The API itself reads only the key.
    *
-   * @param credentials - The key and the organization.
+   * @param apiKey - The key, sent as a bearer token and never stored.
    */
-  async function signIn({ apiKey, organizationId }: Credentials): Promise<void> {
+  async function signIn(apiKey: string): Promise<void> {
     const options = {
       baseUrl: apiBaseUrl,
       credentials: 'same-origin' as const,
       getAuthToken: () => apiKey,
       ...(fetch ? { fetch } : {}),
     };
-    try {
-      await createWaxtrailApi(createApiClient(options)).listEvents(organizationId, {});
-    } catch (error) {
-      if (!hasStatus(error, 409)) {
-        throw error;
-      }
-    }
+    const identity = await createWaxtrailApi(createApiClient(options)).identify();
+    const id = crypto.randomUUID();
     const api = createWaxtrailApi(createApiClient({ ...options, onUnauthorized: signOut }));
     setSession({
-      id: crypto.randomUUID(),
-      organizationId,
+      id,
+      identity,
       api,
+      refreshIdentity: () => refreshIdentity(id, api),
       isOwnPrefix: (prefix) => apiKey.startsWith(prefix),
       signOut,
     });
@@ -79,14 +86,29 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
         <Route element={<Layout sampleData={sampleData} />}>
           {session ? (
             <>
-              <Route index element={<Navigate to="/events" replace />} />
-              <Route path="events" element={<EventsPage />} />
+              <Route
+                index
+                element={
+                  <Navigate
+                    to={
+                      canManageKeys(session.identity) && !canReadEvents(session.identity)
+                        ? KEYS_PATH
+                        : EVENTS_PATH
+                    }
+                    replace
+                  />
+                }
+              />
+              <Route path="events" element={<OrganizationsPage />} />
+              <Route path="organizations/:organizationId" element={<OrganizationPage />}>
+                <Route path="events" element={<EventsPage />} />
+              </Route>
               <Route path="keys" element={<KeysPage />} />
               <Route
                 path="*"
                 element={
                   <p className="wt-missing">
-                    Page not found. <Link to="/events">Go to events</Link>
+                    Page not found. <Link to={EVENTS_PATH}>Go to events</Link>
                   </p>
                 }
               />

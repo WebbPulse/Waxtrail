@@ -9,7 +9,7 @@ import { useSearchParams } from 'react-router-dom';
 
 import { explain, hasStatus } from '../api/errors';
 import type { AuditEvent } from '../api/schemas';
-import { useSession } from '../session';
+import { useOrganizationId, useSession } from '../session';
 import type { ChainCheckState } from '../viewer/ChainCheck';
 import { EventDetail } from '../viewer/EventDetail';
 import { EventList } from '../viewer/EventList';
@@ -19,9 +19,7 @@ import { useTimeZoneChoice } from '../zone';
 import { ChainStatus } from './ChainStatus';
 import { EventFilterForm } from './EventFilterForm';
 import { readFilters, toEventFilters, writeFilters } from './filters';
-
-/** The search parameter naming the open event by its sequence. */
-export const EVENT_PARAM = 'event';
+import { EVENT_PARAM, eventsPath } from './organizations';
 
 /** How often an open event is read again. It never changes, so rarely. */
 const EVENT_REREAD_MS = 86_400_000;
@@ -44,11 +42,12 @@ function readSeq(params: URLSearchParams): number | null {
 /**
  * Builds the address that opens an event on its own, without the filters.
  *
- * @param seq - The event's sequence.
+ * @param event - The event.
  * @returns The absolute address.
  */
-function eventLink(seq: number): string {
-  return new URL(`/events?${EVENT_PARAM}=${String(seq)}`, window.location.origin).href;
+function eventLink(event: AuditEvent): string {
+  const path = `${eventsPath(event.organization_id)}?${EVENT_PARAM}=${String(event.seq)}`;
+  return new URL(path, window.location.origin).href;
 }
 
 /** Props of {@link OpenEvent}. */
@@ -138,7 +137,8 @@ function ZoneSwitch({ zone, onChange }: ZoneSwitchProps) {
  * @returns The page.
  */
 export function EventsPage() {
-  const { api, id, organizationId } = useSession();
+  const { api, id } = useSession();
+  const organizationId = useOrganizationId();
   const [params, setParams] = useSearchParams();
   const [zone, setZone] = useTimeZoneChoice();
   const [generation, setGeneration] = useState(0);
@@ -228,7 +228,7 @@ export function EventsPage() {
           filtersKey === '' ? (
             <EmptyState
               title="No events yet"
-              message="Events appear here once this organization sends its first one. If you expected some, check the organization ID."
+              message="This organization has nothing recorded. Send an event with this organization ID and it appears here."
             />
           ) : (
             <EmptyState
@@ -281,7 +281,7 @@ export function EventsPage() {
             {selected ? (
               <CopyButton
                 key={selected.seq}
-                value={eventLink(selected.seq)}
+                value={eventLink(selected)}
                 label="Copy link"
                 variant="ghost"
                 size="sm"
@@ -302,7 +302,7 @@ export function EventsPage() {
           {missing ? (
             <EmptyState
               title={readable ? `Event ${formatNumber(selectedSeq)} not found` : 'Event not found'}
-              message="This organization has no event with that number. Check the link and the organization ID."
+              message="This organization has no event with that number. Check the link, or switch to another organization."
             />
           ) : null}
           {!selected && !missing && linked.error ? (

@@ -21,3 +21,13 @@ class InertResizeObserver implements ResizeObserver {
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = InertResizeObserver;
 }
+
+/** Scrolls nowhere, standing in for the browser's in jsdom, which has no layout. */
+function scrollNowhere(): void {}
+
+if (typeof Element !== 'undefined' && !('scrollIntoView' in Element.prototype)) {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: scrollNowhere,
+  });
+}

@@ -2,13 +2,19 @@
  * The Waxtrail API as the console uses it.
  */
 
-import type { ApiClient, PagedResponse, PageFetcher } from '@webbpulse/api-client';
+import {
+  readAllPages,
+  type ApiClient,
+  type PagedResponse,
+  type PageFetcher,
+} from '@webbpulse/api-client';
 
 import { hasStatus } from './errors';
 import {
   ApiKeyPageSchema,
   AuditEventSchema,
   EventPageSchema,
+  IdentityPageSchema,
   MintedKeySchema,
   VerificationSchema,
   type ApiKey,
@@ -23,6 +29,19 @@ export const EVENT_PAGE_SIZE = 50;
 
 /** The most keys one list request asks for, which is the most the API gives. */
 export const KEY_PAGE_SIZE = 100;
+
+/** The most organizations one identity request asks for, which is the most the API gives. */
+export const ORGANIZATION_PAGE_SIZE = 500;
+
+/** Who an API key is, without any part of its secret. */
+export interface Identity {
+  /** The label the key was given, or an empty string. */
+  name: string;
+  /** What the key may do. */
+  scopes: readonly string[];
+  /** Every organization the key can read. Empty without `events:read`. */
+  organizations: readonly string[];
+}
 
 /** What narrows an event list. An absent field does not filter. */
 export interface EventFilters {
@@ -52,6 +71,8 @@ export interface NewKey {
 
 /** The requests the console makes. */
 export interface WaxtrailApi {
+  /** Reads who the key is and every organization it can read. */
+  identify: () => Promise<Identity>;
   /** Reads one page of an organization's events, newest first. */
   listEvents: (
     organizationId: string,
@@ -89,6 +110,22 @@ export interface WaxtrailApi {
  */
 export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
   return {
+    identify: async () => {
+      let key: Pick<Identity, 'name' | 'scopes'> = { name: '', scopes: [] };
+      const organizations = await readAllPages<string>({
+        reason: 'completeness-critical',
+        fetchPage: async (cursor, { signal }) => {
+          const { data } = await client.get('/v1/me', {
+            query: { cursor, limit: ORGANIZATION_PAGE_SIZE },
+            signal,
+            parse: IdentityPageSchema,
+          });
+          key = { name: data.name, scopes: data.scopes };
+          return { items: data.organizations, nextCursor: data.next_cursor };
+        },
+      });
+      return { ...key, organizations };
+    },
     listEvents: async (organizationId, filters, cursor, signal) => {
       const { data } = await client.get('/v1/events', {
         query: {

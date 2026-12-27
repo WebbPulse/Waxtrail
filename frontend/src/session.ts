@@ -1,25 +1,19 @@
 /**
- * The signed-in session: one API key and one organization, held in memory only.
+ * The signed-in session: one API key and what it can read, held in memory only.
  */
 
 import { createContext, useContext } from 'react';
 
-import type { WaxtrailApi } from './api/waxtrail';
-
-/** What a person typed to sign in. */
-export interface Credentials {
-  /** The API key, sent as a bearer token and never stored. */
-  apiKey: string;
-  /** The organization whose events are read. */
-  organizationId: string;
-}
+import type { Identity, WaxtrailApi } from './api/waxtrail';
 
 /** A signed-in session. */
 export interface Session {
   /** Tells one sign-in from the next, so nothing cached crosses between keys. */
   id: string;
-  /** The organization whose events are read. */
-  organizationId: string;
+  /** Who the key is and what it can read. */
+  identity: Identity;
+  /** Reads the identity again, for an organization that is newer than the sign-in. */
+  refreshIdentity: () => Promise<void>;
   /** The API, carrying the session's key. */
   api: WaxtrailApi;
   /** Tells whether a listed key's visible prefix starts the session's own key. */
@@ -43,4 +37,21 @@ export function useSession(): Session {
     throw new Error('useSession needs a signed-in session above it.');
   }
   return session;
+}
+
+/** The organization whose events the pages below read. */
+export const OrganizationContext = createContext<string | null>(null);
+
+/**
+ * Returns the organization provided above the caller.
+ *
+ * @returns The organization's id.
+ * @throws Error When no organization is open.
+ */
+export function useOrganizationId(): string {
+  const organizationId = useContext(OrganizationContext);
+  if (organizationId === null) {
+    throw new Error('useOrganizationId needs an open organization above it.');
+  }
+  return organizationId;
 }
