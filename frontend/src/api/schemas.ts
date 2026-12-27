@@ -136,3 +136,29 @@ export const MintedKeySchema = ApiKeySchema.extend({ secret: z.string() });
 
 /** A key at the one moment the API answers with its secret. */
 export type MintedKey = z.infer<typeof MintedKeySchema>;
+
+/** The file formats an export can have. */
+export const ExportFormatSchema = z.enum(['csv', 'jsonl']);
+
+/** A file format an export can have. */
+export type ExportFormat = z.infer<typeof ExportFormatSchema>;
+
+/** Why an export stopped. A reason the console does not know reads as `internal`. */
+export const ExportErrorSchema = z
+  .enum(['too_large', 'unreadable_event', 'tenant_shredded', 'internal'])
+  .catch('internal');
+
+/** Why an export stopped. */
+export type ExportError = z.infer<typeof ExportErrorSchema>;
+
+/** One export, with a short-lived HTTPS link to its file once it is complete. */
+export const EventExportSchema = z.object({
+  export_id: z.string(),
+  status: z.enum(['pending', 'complete', 'failed']),
+  events: z.number().int().nullish(),
+  error: ExportErrorSchema.nullish(),
+  download_url: z.url({ protocol: /^https$/ }).nullish(),
+});
+
+/** One export, with a short-lived HTTPS link to its file once it is complete. */
+export type EventExport = z.infer<typeof EventExportSchema>;
