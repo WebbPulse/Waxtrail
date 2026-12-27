@@ -18,6 +18,16 @@ export type FilterParam = (typeof FILTER_PARAMS)[number];
  */
 export type FilterValues = Record<FilterParam, string>;
 
+/** What each filter is called on screen. */
+export const FILTER_LABELS: Readonly<Record<FilterParam, string>> = {
+  actor: 'Actor ID',
+  action: 'Action',
+  target_type: 'Target type',
+  target_id: 'Target ID',
+  from: 'From',
+  to: 'To',
+};
+
 /**
  * Reads the filters from the address.
  *
@@ -113,4 +123,29 @@ export function filterProblem(
     return { field: 'to', message: 'Choose a time after From.' };
   }
   return null;
+}
+
+/**
+ * Puts the filters an API request carries into words.
+ *
+ * @param filters - The filters.
+ * @param writeInstant - Writes a time for the reader.
+ * @returns Each set filter's label and value, in the form's order.
+ */
+export function describeFilters(
+  filters: EventFilters,
+  writeInstant: (instant: string) => string,
+): { label: string; value: string }[] {
+  const values: Record<FilterParam, string | undefined> = {
+    actor: filters.actor,
+    action: filters.action,
+    target_type: filters.targetType,
+    target_id: filters.targetId,
+    from: filters.from && writeInstant(filters.from),
+    to: filters.to && writeInstant(filters.to),
+  };
+  return FILTER_PARAMS.flatMap((name) => {
+    const value = values[name];
+    return value ? [{ label: FILTER_LABELS[name], value }] : [];
+  });
 }

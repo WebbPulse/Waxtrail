@@ -7,6 +7,7 @@ import { useState, type FormEvent } from 'react';
 
 import { formatZone, type TimeZoneChoice } from '../viewer/format';
 import {
+  FILTER_LABELS,
   FILTER_PARAMS,
   filterProblem,
   toInstant,
@@ -25,14 +26,14 @@ export interface EventFilterFormProps {
   zone: TimeZoneChoice;
 }
 
-/** Each field's label, placeholder and input type. */
-const FIELDS: Record<FilterParam, { label: string; placeholder?: string; type?: string }> = {
-  actor: { label: 'Actor ID', placeholder: 'user_…' },
-  action: { label: 'Action', placeholder: 'issue.created' },
-  target_type: { label: 'Target type', placeholder: 'issue' },
-  target_id: { label: 'Target ID', placeholder: 'iss_…' },
-  from: { label: 'From', type: 'datetime-local' },
-  to: { label: 'To', type: 'datetime-local' },
+/** Each field's placeholder and input type. */
+const FIELDS: Record<FilterParam, { placeholder?: string; type?: string }> = {
+  actor: { placeholder: 'user_…' },
+  action: { placeholder: 'issue.created' },
+  target_type: { placeholder: 'issue' },
+  target_id: { placeholder: 'iss_…' },
+  from: { type: 'datetime-local' },
+  to: { type: 'datetime-local' },
 };
 
 /**
@@ -100,7 +101,7 @@ export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps
         {FILTER_PARAMS.map((name) => (
           <Field
             key={name}
-            label={FIELDS[name].label}
+            label={FILTER_LABELS[name]}
             hint={
               FIELDS[name].type === 'datetime-local'
                 ? `In ${zoneOf(values[name], zone)}`

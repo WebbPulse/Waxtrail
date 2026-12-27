@@ -13,12 +13,15 @@ import { hasStatus } from './errors';
 import {
   ApiKeyPageSchema,
   AuditEventSchema,
+  EventExportSchema,
   EventPageSchema,
   IdentityPageSchema,
   MintedKeySchema,
   VerificationSchema,
   type ApiKey,
   type AuditEvent,
+  type EventExport,
+  type ExportFormat,
   type MintedKey,
   type Scope,
   type Verification,
@@ -92,6 +95,14 @@ export interface WaxtrailApi {
     range: { fromSeq: number; toSeq?: number },
     signal?: AbortSignal,
   ) => Promise<Verification>;
+  /** Starts exporting the events that match the filters. */
+  startExport: (
+    organizationId: string,
+    filters: EventFilters,
+    format: ExportFormat,
+  ) => Promise<EventExport>;
+  /** Reads how an export stands, with a fresh download link once it is complete. */
+  readExport: (exportId: string, signal?: AbortSignal) => Promise<EventExport>;
   /** Reads one page of the tenant's API keys, revoked ones included. */
   listKeys: PageFetcher<ApiKey>;
   /** Creates a key and answers with its secret, once. */
@@ -100,6 +111,28 @@ export interface WaxtrailApi {
   rotateKey: (keyId: string, graceSeconds: number) => Promise<MintedKey>;
   /** Revokes a key, and every key it created. */
   revokeKey: (keyId: string) => Promise<void>;
+}
+
+/**
+ * Names the filters as the API does.
+ *
+ * @param organizationId - The organization whose events are read.
+ * @param filters - The filters.
+ * @returns The API's fields, undefined where a filter is unset.
+ */
+function eventSelection(
+  organizationId: string,
+  filters: EventFilters,
+): Record<string, string | undefined> {
+  return {
+    organization_id: organizationId,
+    actor: filters.actor,
+    action: filters.action,
+    target_type: filters.targetType,
+    target_id: filters.targetId,
+    from: filters.from,
+    to: filters.to,
+  };
 }
 
 /**
@@ -129,13 +162,7 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
     listEvents: async (organizationId, filters, cursor, signal) => {
       const { data } = await client.get('/v1/events', {
         query: {
-          organization_id: organizationId,
-          actor: filters.actor,
-          action: filters.action,
-          target_type: filters.targetType,
-          target_id: filters.targetId,
-          from: filters.from,
-          to: filters.to,
+          ...eventSelection(organizationId, filters),
           cursor,
           limit: EVENT_PAGE_SIZE,
         },
@@ -173,6 +200,21 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         },
         ...(signal ? { signal } : {}),
         parse: VerificationSchema,
+      });
+      return data;
+    },
+    startExport: async (organizationId, filters, format) => {
+      const { data } = await client.post(
+        '/v1/exports',
+        { ...eventSelection(organizationId, filters), format },
+        { parse: EventExportSchema },
+      );
+      return data;
+    },
+    readExport: async (exportId, signal) => {
+      const { data } = await client.get(`/v1/exports/${encodeURIComponent(exportId)}`, {
+        ...(signal ? { signal } : {}),
+        parse: EventExportSchema,
       });
       return data;
     },

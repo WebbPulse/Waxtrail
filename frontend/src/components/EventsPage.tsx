@@ -18,6 +18,7 @@ import { computeHash } from '../viewer/hash';
 import { useTimeZoneChoice } from '../zone';
 import { ChainStatus } from './ChainStatus';
 import { EventFilterForm } from './EventFilterForm';
+import { ExportEvents } from './ExportEvents';
 import { readFilters, toEventFilters, writeFilters } from './filters';
 import { EVENT_PARAM, eventsPath } from './organizations';
 
@@ -222,6 +223,11 @@ export function EventsPage() {
           onApply={(values) => {
             setParams(writeFilters(values));
           }}
+        />
+        <ExportEvents
+          key={`${id}-${organizationId}`}
+          filters={toEventFilters(applied)}
+          zone={zone}
         />
         {isLoading ? <SkeletonRows count={8} label="Loading events" /> : null}
         {items !== null && events.length === 0 ? (
