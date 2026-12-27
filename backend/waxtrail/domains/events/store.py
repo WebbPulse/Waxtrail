@@ -66,6 +66,7 @@ from waxtrail.db import (
     TTL_ATTRIBUTE,
 )
 from waxtrail.domains.events.chain import GENESIS_HASH, HASHED_FIELDS, link
+from waxtrail.domains.events.organizations import organization_item
 from waxtrail.domains.events.schema import SCHEMA_VERSION
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ if TYPE_CHECKING:
     from waxtrail.sealing import SealingKeyring
 
 CHUNK_SIZE: Final = 45
-"""Events per transaction: two actions each plus the head and the dirty mark stay under DynamoDB's 100."""
+"""Events per transaction: two actions each plus the head, the dirty mark and the listing stay under DynamoDB's 100."""
 
 MAX_HEAD_ATTEMPTS: Final = 5
 """How many times a chunk is tried against a moving stream head before it is `stream_busy`."""
@@ -92,6 +93,9 @@ IDEMPOTENCY_WINDOW: Final = timedelta(days=7)
 HEAD_SK: Final = "HEAD"
 MARKER_SK: Final = "I"
 DIRTY_SK: Final = "D"
+
+LISTED: Final = "listed"
+"""Set on a head whose organization is in its tenant's listing; absent on heads older than the listing."""
 
 DIRTY_PREFIX: Final = "D#"
 """The partition-key prefix of every dirty mark, and the only one the checkpoint role may delete."""
@@ -164,11 +168,13 @@ class StreamHead:
         seq: The last stored sequence, zero for a new stream.
         hash: The last stored event's hash, `GENESIS_HASH` for a new stream.
         dirty_since: When the head first moved after its last checkpoint, or None.
+        listed: Whether the stream's organization is already in its tenant's listing.
     """
 
     seq: int
     hash: str
     dirty_since: str | None = None
+    listed: bool = False
 
 
 NEW_STREAM: Final = StreamHead(seq=0, hash=GENESIS_HASH)
@@ -350,6 +356,7 @@ def head_item(tenant_id: str, organization_id: str, head: StreamHead, updated_at
         "tenant_id": tenant_id,
         "organization_id": organization_id,
         "updated_at": updated_at,
+        LISTED: head.listed,
     }
 
 
@@ -758,7 +765,7 @@ class EventStore:
                 lapsed = Attr(TTL_ATTRIBUTE).lt(int(received_at.timestamp()))
                 actions.append(self._repo.put_action(marker, condition=not_stored | lapsed))
                 roles.append(item)
-        last = StreamHead(seq=head.seq + len(chunk), hash=prev_hash)
+        last = StreamHead(seq=head.seq + len(chunk), hash=prev_hash, listed=True)
         actions.append(
             self._repo.put_action(
                 head_item(tenant_id, organization_id, last, iso(received_at)), condition=head_condition(head)
@@ -768,6 +775,9 @@ class EventStore:
         dirty_since = head.dirty_since or iso(received_at)
         actions.append(self._repo.put_action(dirty_item(tenant_id, organization_id, last, dirty_since)))
         roles.append(None)
+        if not head.listed:
+            actions.append(self._repo.put_action(organization_item(tenant_id, organization_id)))
+            roles.append(None)
         return actions, roles, hashes
 
 
@@ -808,6 +818,7 @@ def read_head(repository: Repository, tenant_id: str, organization_id: str) -> S
         seq=int(item["seq"]),
         hash=str(item["hash"]),
         dirty_since=None if dirty_since is None else str(dirty_since),
+        listed=item.get(LISTED) is True,
     )
 
 
