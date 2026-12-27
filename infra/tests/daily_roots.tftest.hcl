@@ -135,7 +135,7 @@ run "daily_root_role_holds_exactly_what_it_needs" {
       {
         Sid      = "ReadTenantKeks"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
         Resource = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"]
       },
       {

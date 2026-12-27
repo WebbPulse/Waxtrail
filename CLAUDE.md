@@ -11,8 +11,8 @@ Lambda behind an API Gateway HTTP API, with DynamoDB and S3, serverless only
 ```bash
 uv sync --frozen
 docker compose up -d
-export DYNAMODB_ENDPOINT_URL=http://localhost:8001
-uv run python scripts/create_local_tables.py
+export DYNAMODB_ENDPOINT_URL=http://localhost:8001 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local
+uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --no-identity --prefix waxtrail-local --region us-west-2
 uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
 ```
@@ -63,7 +63,12 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
   first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
-  `python -m waxtrail.cli verify`), `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
+  `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
+  (Bearer API key with `events:read`, the caller's own tenant only: the stream's
+  inclusion proof in that day's root with the signed statement and signature, 404
+  for no signed root, no leaf or a shredded tenant; the API role reads `roots/*`
+  but cannot list it, so S3's `AccessDenied` there means absent),
+  `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
   `POST /v1/api-keys/{key_id}/rotate` (the shared
   `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
   the caller's own tenant only, each change appended to the tenant's
@@ -90,16 +95,16 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `dirty_since`, sparse KEYS_ONLY GSI `dirty`) and carries a ClientRequestToken
   derived from the head seq and event ids. Reading an event recomputes its
   flat index attributes from the hashed record and refuses a mismatch
-- **Encryption**: PLAT-241 pooled model. `waxtrail/keyring.py` is a local seam
-  until `webbpulse` ships PLAT-243: one KMS key per environment and one wrapped
-  KEK per tenant in `waxtrail-<env>-tenant-keys` (`<tenant>#KEK`/`0001`, 7-day
-  PITR, no backups), both from the platform `tenant-foundation` module. The
-  KEK is created lazily on first seal by the API; the checkpoint job seals with
-  `create=False` and cannot write the key store. Every seal and open reads the
-  KEK row consistently, so a shred stops every warm instance at once; the cache
-  only saves the KMS Decrypt. Context, payload, before, after, reason
-  and actor IP are sealed together in `sealed`; shredding a tenant deletes its
-  KEK rows
+- **Encryption**: PLAT-241 pooled model. `waxtrail/sealing.py` puts Waxtrail's
+  rules over the shared `webbpulse.tenancy` keyring: one KMS key per environment
+  and wrapped KEKs per tenant in `waxtrail-<env>-tenant-keys` (7-day PITR, no
+  backups), both from the platform `tenant-foundation` module. Tenant ids must be
+  canonical ULIDs. The KEK is created lazily on first seal by the API; the
+  checkpoint job seals with `create=False` and cannot write the key store. Every
+  seal and open reads the key store consistently, so a shred stops every warm
+  instance at once; the cache only saves the KMS Decrypt. Context, payload,
+  before, after, reason and actor IP are sealed together in `sealed`; shredding a
+  tenant deletes its KEK rows and leaves a tombstone that refuses a new key
 - **Checkpoints**: `waxtrail-<env>-checkpoint` (`waxtrail.checkpoint_job`, same
   zip) runs every 15 minutes from EventBridge Scheduler and writes each dirty
   head, sealed, to `checkpoints/<tenant>/<org>/<seq>.json` in

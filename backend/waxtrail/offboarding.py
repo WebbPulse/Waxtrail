@@ -8,11 +8,12 @@ from waxtrail.domains.events.store import clear_dirty_marks
 
 if TYPE_CHECKING:
     from webbpulse.dynamodb import Repository
+    from webbpulse.tenancy import ShredReceipt
 
-    from waxtrail.keyring import ShredReceipt, TenantKeyring
+    from waxtrail.sealing import SealingKeyring
 
 
-def shred_tenant(keyring: TenantKeyring, events: Repository, tenant_id: str) -> ShredReceipt:
+def shred_tenant(keyring: SealingKeyring, events: Repository, tenant_id: str) -> ShredReceipt:
     """Shred a tenant and delete its streams' dirty marks, which can never be anchored again.
 
     Args:

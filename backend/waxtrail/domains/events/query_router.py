@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import AwareDatetime, BaseModel, JsonValue
 from starlette.concurrency import run_in_threadpool
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_read
@@ -18,7 +19,7 @@ from waxtrail.domains.events.query import (
     InvalidCursorError,
     UnreadableEventError,
 )
-from waxtrail.keyring import TenantShreddedError, get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
@@ -118,7 +119,7 @@ async def list_events(  # noqa: PLR0913
         )
     except InvalidCursorError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_CURSOR) from error
-    except TenantShreddedError as error:
+    except OrgShredded as error:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SHREDDED_QUERY) from error
     except UnreadableEventError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_EVENT) from error

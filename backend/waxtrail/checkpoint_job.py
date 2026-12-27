@@ -19,9 +19,7 @@ shard's budget. Each run logs its counts as CloudWatch embedded metrics.
 
 from __future__ import annotations
 
-import json
 import logging
-import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
@@ -32,10 +30,12 @@ import rfc8785
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.metrics import emit
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import DIRTY, DIRTY_SHARD, DIRTY_SHARDS, repository
 from waxtrail.domains.events.store import DIRTY_PREFIX, DIRTY_SK, HEAD_SK, StreamHead, iso
-from waxtrail.keyring import TenantShreddedError, get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
     from webbpulse.dynamodb import Repository
 
-    from waxtrail.keyring import TenantKeyring
+    from waxtrail.sealing import SealingKeyring
 
 CHECKPOINT_SCHEMA_VERSION: Final = 1
 """The version of the checkpoint body's shape."""
@@ -196,7 +196,7 @@ class Checkpointer:
     def __init__(
         self,
         events: Repository,
-        keyring: TenantKeyring,
+        keyring: SealingKeyring,
         s3: S3Client,
         *,
         bucket: str,
@@ -238,7 +238,7 @@ class Checkpointer:
                 mark = str(key["PK"])
                 try:
                     outcome = self._checkpoint(mark)
-                except TenantShreddedError:
+                except OrgShredded:
                     self._events.delete({"PK": mark, "SK": DIRTY_SK})
                     shredded += 1
                     continue
@@ -278,19 +278,21 @@ class Checkpointer:
             True when the mark was cleared, False when the head moved again first.
 
         Raises:
-            TenantShreddedError: When the tenant was shredded.
-            KekUnavailableError: When the tenant has no KEK; the job never creates one.
+            OrgShredded: When the tenant was shredded.
+            OrgKeyMissing: When the tenant has no KEK; the job never creates one.
         """
         tenant_id = str(item["tenant_id"])
         organization_id = str(item["organization_id"])
         head = StreamHead(seq=int(str(item["seq"])), hash=str(item["hash"]))
         object_key = checkpoint_key(tenant_id, organization_id, head)
         body = checkpoint_body(tenant_id, organization_id, head, self._now())
+        sealed = self._keyring.seal_object(tenant_id, body, object_key=object_key, create=False)
         try:
             self._s3.put_object(
                 Bucket=self._bucket,
                 Key=object_key,
-                Body=self._keyring.seal_object(tenant_id, body, object_key=object_key, create=False),
+                Body=sealed.body,
+                Metadata=sealed.metadata(),
                 ContentType="application/octet-stream",
                 ChecksumAlgorithm="SHA256",
                 IfNoneMatch="*",
@@ -319,26 +321,12 @@ def emit_metrics(run: CheckpointRun, environment: str, *, stream: TextIO | None 
         stream: Where to write the line; standard output, which Lambda ships to its log group, by default.
     """
     values = {FAILED_METRIC: run.failed, MOVED_METRIC: run.moved}
-    emitted = {name: value for name, value in values.items() if value > 0}
-    if not emitted:
-        return
-    line = {
-        "_aws": {
-            "Timestamp": int(datetime.now(UTC).timestamp() * 1000),
-            "CloudWatchMetrics": [
-                {
-                    "Namespace": METRIC_NAMESPACE,
-                    "Dimensions": [["Environment"]],
-                    "Metrics": [{"Name": name, "Unit": "Count"} for name in emitted],
-                }
-            ],
-        },
-        "Environment": environment,
-        **emitted,
-    }
-    target = sys.stdout if stream is None else stream
-    target.write(json.dumps(line) + "\n")
-    target.flush()
+    emit(
+        namespace=METRIC_NAMESPACE,
+        metrics={name: value for name, value in values.items() if value > 0},
+        dimensions={"Environment": environment},
+        stream=stream,
+    )
 
 
 def handler(event: Mapping[str, object], context: object) -> dict[str, int]:

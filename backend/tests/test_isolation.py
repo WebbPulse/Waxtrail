@@ -5,7 +5,8 @@ every route as tenant B with tenant A's resource ids and checks that B is refuse
 nothing of A. Both tenants record events under the same organization id and the same
 idempotency key, so an organization or idempotency lookup that dropped the tenant would hand
 one tenant the other's stream; each stream is also anchored in a checkpoint, so verification
-reads the checkpoint store too. Every route is probed, apart from the two public status routes.
+reads the checkpoint store too. Each tenant also anchors a stream of its own in a signed daily
+root, whose proof only that tenant may read. Every route is probed, apart from the two public status routes.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import json
 import secrets
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -34,13 +35,16 @@ from webbpulse.tenancy.core import Org, new_org_id
 
 from waxtrail.checkpoint_job import Checkpointer
 from waxtrail.db import TABLE, repository
+from waxtrail.domains.events.proof_router import DailyRoots, daily_roots
 from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints
 from waxtrail.domains.events.verify_router import chain_verifier
-from waxtrail.keyring import get_keyring
+from waxtrail.root_job import RootJob
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 
 from .test_checkpoint_job import BUCKET, s3
+from .test_root_job import kms, signer
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -48,9 +52,18 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from mypy_boto3_dynamodb.service_resource import Table
     from mypy_boto3_s3 import S3Client
-    from webbpulse.e2e.isolation import IsolationReport, IsolationSeed, JsonValue, ProbeResponse, Requester
+    from webbpulse.e2e.isolation import (
+        IsolationReport,
+        IsolationSeed,
+        JsonValue,
+        ProbeResponse,
+        Requester,
+        SeededResource,
+    )
 
-__all__ = ["s3"]
+    from waxtrail.root_job import KmsRootSigner
+
+__all__ = ["kms", "s3", "signer"]
 
 ADMIN_SCOPES: Final = ("org:manage", "events:write", "events:read")
 """The scopes of the key each tenant's principal presents."""
@@ -60,6 +73,12 @@ SHARED_ORGANIZATION_ID: Final = "acme"
 
 SHARED_IDEMPOTENCY_KEY: Final = "isolation-seed"
 """The idempotency key both tenants' seeded events carry."""
+
+PROOF_PATH: Final = "/v1/streams/{organization_id}/proof"
+"""The route that serves a stream's inclusion proof."""
+
+FIRST_ROOT_DAY: Final = date(2026, 12, 9)
+"""The day of the first tenant's daily root; each later tenant's root is one day on."""
 
 ORGANIZATION_QUERY: Final = {"organization_id": SHARED_ORGANIZATION_ID}
 """The required query of the event list and verify routes."""
@@ -77,12 +96,16 @@ class SeededTenant:
         event_id: The recorded event's id.
         key_id: The id of the target API key minted in the tenant.
         key_secret: The target key's plaintext.
+        proved_organization_id: The organization, unique to the tenant, whose stream a daily root covers.
+        root_day: The day of that daily root.
     """
 
     event: dict[str, JsonValue]
     event_id: str
     key_id: str
     key_secret: str
+    proved_organization_id: str
+    root_day: date
 
 
 @dataclass(frozen=True)
@@ -206,6 +229,7 @@ def waxtrail_app(aws_credentials: None, table: Table, s3: S3Client) -> FastAPI:
     keyring = get_keyring()
     verifier = ChainVerifier(events_repository(), keyring, S3Checkpoints(s3, BUCKET, keyring))
     app.dependency_overrides[chain_verifier] = lambda: verifier
+    app.dependency_overrides[daily_roots] = lambda: DailyRoots(s3, BUCKET)
     return app
 
 
@@ -296,12 +320,13 @@ def seed_log() -> SeedLog:
 
 
 @pytest.fixture
-def isolation_seed(seed_log: SeedLog, s3: S3Client) -> IsolationSeed:
-    """Record one event, anchor its checkpoint and mint one target key in a tenant.
+def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> IsolationSeed:
+    """Record events in a shared and an own organization, anchor them in a daily root and mint a target key.
 
     Args:
         seed_log: Where each tenant's resources are kept for the owner controls.
         s3: The S3 client over the checkpoint bucket.
+        signer: The daily root signer.
 
     Returns:
         The seeding hook.
@@ -317,25 +342,35 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client) -> IsolationSeed:
             Its ids and markers, and the bodies of the routes that need a valid one.
         """
         event = event_for(tenant.org.org_id)
-        ingested = tenant.requester.request("POST", "/v1/events", json={"events": [event]})
+        proved_organization_id = f"own-{secrets.token_hex(8)}"
+        proved = {**event_for(tenant.org.org_id), "organization_id": proved_organization_id}
+        ingested = tenant.requester.request("POST", "/v1/events", json={"events": [event, proved]})
         assert ingested.status_code == 200, ingested.text
         result = _first_result(ingested.text)
         assert result["status"] == "created", result
         anchored = Checkpointer(events_repository(), get_keyring(), s3, bucket=BUCKET).run()
         assert anchored.anchored >= 1, anchored
         assert anchored.failed == 0, anchored
+        root_day = FIRST_ROOT_DAY + timedelta(days=len(seed_log.by_tenant))
+        RootJob(get_keyring(), s3, signer, bucket=BUCKET).run(root_day)
         minted = tenant.requester.request(
             "POST", "/v1/api-keys", json={"name": "isolation-target", "scopes": ["events:read"]}
         )
         assert minted.status_code == 201, minted.text
         key = _json_object(minted.text)
         seeded = SeededTenant(
-            event=event, event_id=str(result["id"]), key_id=str(key["key_id"]), key_secret=str(key["secret"])
+            event=event,
+            event_id=str(result["id"]),
+            key_id=str(key["key_id"]),
+            key_secret=str(key["secret"]),
+            proved_organization_id=proved_organization_id,
+            root_day=root_day,
         )
         seed_log.by_tenant[tenant.org.org_id] = seeded
         markers = dict(enumerate(text_markers(event)))
         return IsolationSeeding(
             params={
+                "organization_id": proved_organization_id,
                 "key_id": seeded.key_id,
                 "key_secret": seeded.key_secret,
                 "event_id": seeded.event_id,
@@ -352,13 +387,31 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client) -> IsolationSeed:
 
 
 @pytest.fixture
-def isolation_overrides() -> tuple[IsolationCase, ...]:
-    """Send the organization both tenants share to the routes that require one.
+def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
+    """Send the organization both tenants share, or the owner's root day, to the routes that require one.
+
+    Args:
+        seed_log: Each tenant's seeded resources, which name its root day.
 
     Returns:
-        The cases for the event list and verify routes.
+        The cases for the event list, verify and proof routes.
     """
+
+    def root_day(seeded: SeededResource) -> Mapping[str, str]:
+        """Name the day of the root that covers the owner's own stream.
+
+        Args:
+            seeded: The owner's seeded resource.
+
+        Returns:
+            The proof route's query.
+        """
+        organization_id = seeded.path_params["organization_id"]
+        owner = next(made for made in seed_log.by_tenant.values() if made.proved_organization_id == organization_id)
+        return {"date": owner.root_day.isoformat()}
+
     return (
+        IsolationCase(method="GET", path=PROOF_PATH, query=root_day, owner_statuses=frozenset({200})),
         IsolationCase(method="GET", path="/v1/events", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
     )

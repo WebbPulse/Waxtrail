@@ -27,8 +27,10 @@ from waxtrail.domains.events.store import (
     read_head,
     stream_pk,
 )
-from waxtrail.keyring import get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings, reset_settings_cache
+
+from .tenants import TENANT_A, TENANT_B
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -111,7 +113,7 @@ def stream_items(table: Table, tenant_id: str, organization_id: str = "ws_1") ->
 
 @pytest.fixture
 def headers(table: Table) -> dict[str, str]:
-    """Present a write key for tenant `t_a`, with the tables in place.
+    """Present a write key for tenant `TENANT_A`, with the tables in place.
 
     Args:
         table: The event table, created with every other table.
@@ -120,7 +122,7 @@ def headers(table: Table) -> dict[str, str]:
         The Authorization header.
     """
     _ = table
-    return bearer("t_a")
+    return bearer(TENANT_A)
 
 
 def post(client: TestClient, headers: Mapping[str, str], events: Sequence[object]) -> httpx2.Response:
@@ -149,9 +151,9 @@ def test_valid_batch_stores_every_event_and_returns_ids(
         (0, "created", 1),
         (1, "created", 2),
     ]
-    stored = stream_items(table, "t_a")
+    stored = stream_items(table, TENANT_A)
     assert [item["id"] for item in stored] == [result["id"] for result in results]
-    assert stored[0]["tenant_id"] == "t_a"
+    assert stored[0]["tenant_id"] == TENANT_A
     assert stored[0]["schema_version"] == 1
 
 
@@ -166,7 +168,7 @@ def test_invalid_event_is_reported_and_nothing_of_it_is_stored(
     assert [result["status"] for result in results] == ["created", "invalid", "created"]
     assert results[1]["errors"][0]["loc"] == ["action"]
     assert "id" not in results[1]
-    assert len(stream_items(table, "t_a")) == 2
+    assert len(stream_items(table, TENANT_A)) == 2
 
 
 def test_batch_where_every_event_is_invalid_answers_422(
@@ -177,7 +179,7 @@ def test_batch_where_every_event_is_invalid_answers_422(
 
     assert response.status_code == 422
     assert [result["status"] for result in response.json()["results"]] == ["invalid", "invalid"]
-    assert stream_items(table, "t_a") == []
+    assert stream_items(table, TENANT_A) == []
 
 
 def test_too_large_event_is_rejected_naming_the_field(client: TestClient, headers: dict[str, str]) -> None:
@@ -205,7 +207,7 @@ def test_resending_an_idempotency_key_stores_no_duplicate(
     }
     assert second[1]["status"] == "created"
     assert second[1]["seq"] == 2
-    assert len(stream_items(table, "t_a")) == 2
+    assert len(stream_items(table, TENANT_A)) == 2
 
 
 def test_repeated_key_inside_one_batch_is_stored_once(
@@ -224,7 +226,7 @@ def test_repeated_key_inside_one_batch_is_stored_once(
         "seq": results[0]["seq"],
         "hash": results[0]["hash"],
     }
-    assert len(stream_items(table, "t_a")) == 1
+    assert len(stream_items(table, TENANT_A)) == 1
 
 
 def test_idempotency_key_past_its_window_stores_again(
@@ -233,7 +235,7 @@ def test_idempotency_key_past_its_window_stores_again(
     """A marker whose TTL lapsed but is not yet swept no longer suppresses the replay."""
     post(client, headers, [make_event(idempotency_key="old")])
     table.update_item(
-        Key={"PK": "I#t_a#ws_1#old", "SK": "I"},
+        Key={"PK": f"I#{TENANT_A}#ws_1#old", "SK": "I"},
         UpdateExpression="SET expires_at = :past",
         ExpressionAttributeValues={":past": 1},
     )
@@ -246,20 +248,20 @@ def test_idempotency_key_past_its_window_stores_again(
 
 def test_key_for_tenant_a_cannot_write_to_tenant_b(client: TestClient, table: Table, headers: dict[str, str]) -> None:
     """The tenant comes from the key: naming another tenant in the body is refused."""
-    response = post(client, headers, [make_event(tenant_id="t_b"), make_event()])
+    response = post(client, headers, [make_event(tenant_id=TENANT_B), make_event()])
 
     results = response.json()["results"]
     assert results[0]["status"] == "invalid"
     assert results[0]["errors"][0]["loc"] == ["tenant_id"]
-    assert len(stream_items(table, "t_a")) == 1
-    assert stream_items(table, "t_b") == []
+    assert len(stream_items(table, TENANT_A)) == 1
+    assert stream_items(table, TENANT_B) == []
 
 
 def test_tenants_share_no_streams_or_idempotency_keys(
     client: TestClient, table: Table, headers: dict[str, str]
 ) -> None:
     """The same organization and key under two tenants are two separate events."""
-    other = bearer("t_b")
+    other = bearer(TENANT_B)
     event = make_event(idempotency_key="same")
 
     a = post(client, headers, [event]).json()["results"][0]
@@ -267,8 +269,8 @@ def test_tenants_share_no_streams_or_idempotency_keys(
 
     assert (a["status"], b["status"]) == ("created", "created")
     assert a["id"] != b["id"]
-    assert len(stream_items(table, "t_a")) == 1
-    assert len(stream_items(table, "t_b")) == 1
+    assert len(stream_items(table, TENANT_A)) == 1
+    assert len(stream_items(table, TENANT_B)) == 1
 
 
 def test_streams_are_sequenced_per_organization(client: TestClient, headers: dict[str, str]) -> None:
@@ -289,7 +291,7 @@ def test_a_full_batch_spans_several_transactions_in_order(
     results = post(client, headers, events).json()["results"]
 
     assert [result["seq"] for result in results] == list(range(1, 101))
-    assert len(stream_items(table, "t_a")) == 100
+    assert len(stream_items(table, TENANT_A)) == 100
 
 
 def test_correlation_index_is_written_only_when_the_event_carries_an_id(
@@ -298,8 +300,8 @@ def test_correlation_index_is_written_only_when_the_event_carries_an_id(
     """`by_correlation` stays sparse."""
     post(client, headers, [make_event(context={"correlation_id": "turn-1"}), make_event()])
 
-    first, second = stream_items(table, "t_a")
-    assert first[CORRELATION_PK] == "C#t_a#ws_1#turn-1"
+    first, second = stream_items(table, TENANT_A)
+    assert first[CORRELATION_PK] == f"C#{TENANT_A}#ws_1#turn-1"
     assert CORRELATION_PK not in second
 
 
@@ -331,7 +333,7 @@ def test_revoked_key_is_unauthorized(client: TestClient, headers: dict[str, str]
 @pytest.mark.usefixtures("table")
 def test_key_without_write_scope_is_forbidden(client: TestClient) -> None:
     """A read-only key cannot ingest."""
-    assert post(client, bearer("t_a", ("events:read",)), [make_event()]).status_code == 403
+    assert post(client, bearer(TENANT_A, ("events:read",)), [make_event()]).status_code == 403
 
 
 def test_tenant_over_its_rate_limit_is_refused(
@@ -390,9 +392,9 @@ class RacingRepository(Repository):
             actions: The transaction's actions.
             client_request_token: The idempotency token.
         """
-        current = read_head(self, "t_a", "ws_1")
+        current = read_head(self, TENANT_A, "ws_1")
         moved = StreamHead(seq=current.seq + 1, hash=secrets.token_hex(32))
-        self.put(head_item("t_a", "ws_1", moved, "2026-01-01T00:00:00.000000Z"))
+        self.put(head_item(TENANT_A, "ws_1", moved, "2026-01-01T00:00:00.000000Z"))
         super().transact_write(actions, client_request_token=client_request_token)
 
 
@@ -409,7 +411,7 @@ def test_a_stream_that_keeps_moving_reports_stream_busy() -> None:
     assert not isinstance(validated, list)
     events: list[tuple[int, ValidatedEvent]] = [(0, validated), (1, validated)]
 
-    results = store.append_batch("t_a", events, received_at=received_at)
+    results = store.append_batch(TENANT_A, events, received_at=received_at)
 
     assert {result.status for result in results.values()} == {"stream_busy"}
     assert len(pauses) == MAX_HEAD_ATTEMPTS - 1
@@ -470,7 +472,7 @@ def client_error(code: str) -> ClientError:
 
 
 def validated_events(count: int) -> list[tuple[int, ValidatedEvent]]:
-    """Validate `count` events for stream `t_a`/`ws_1`.
+    """Validate `count` events for stream `TENANT_A`/`ws_1`.
 
     Args:
         count: How many.
@@ -494,7 +496,7 @@ def test_transaction_conflicts_are_retried_then_reported_busy() -> None:
         ScriptedRepository([conflict() for _ in range(MAX_HEAD_ATTEMPTS)]), get_keyring(), sleep=pauses.append
     )
 
-    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+    results = store.append_batch(TENANT_A, validated_events(2), received_at=datetime.now(UTC))
 
     assert {result.status for result in results.values()} == {"stream_busy"}
     assert len(pauses) == MAX_HEAD_ATTEMPTS - 1
@@ -510,7 +512,7 @@ def test_a_contended_transaction_succeeds_on_retry(failure: Exception) -> None:
     pauses: list[float] = []
     store = EventStore(ScriptedRepository([failure]), get_keyring(), sleep=pauses.append)
 
-    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+    results = store.append_batch(TENANT_A, validated_events(2), received_at=datetime.now(UTC))
 
     assert [(result.status, result.seq) for result in results.values()] == [("created", 1), ("created", 2)]
     assert len(pauses) == 1
@@ -522,11 +524,11 @@ def test_a_failed_chunk_keeps_earlier_chunks_and_reports_the_rest_busy(table: Ta
         ScriptedRepository([client_error("ValidationException")], commits_before_failing=1), get_keyring()
     )
 
-    results = store.append_batch("t_a", validated_events(CHUNK_SIZE + 5), received_at=datetime.now(UTC))
+    results = store.append_batch(TENANT_A, validated_events(CHUNK_SIZE + 5), received_at=datetime.now(UTC))
 
     statuses = [results[index].status for index in range(CHUNK_SIZE + 5)]
     assert statuses == ["created"] * CHUNK_SIZE + ["stream_busy"] * 5
-    assert len(stream_items(table, "t_a")) == CHUNK_SIZE
+    assert len(stream_items(table, TENANT_A)) == CHUNK_SIZE
 
 
 def test_redacted_correlation_and_environment_never_reach_flat_attributes(
@@ -538,7 +540,7 @@ def test_redacted_correlation_and_environment_never_reach_flat_attributes(
 
     post(client, headers, [make_event(context={"correlation_id": github_token, "environment": stripe_key})])
 
-    (item,) = stream_items(table, "t_a")
+    (item,) = stream_items(table, TENANT_A)
     assert CORRELATION_PK not in item
     assert "environment" not in item
     assert "context" not in item
@@ -585,7 +587,7 @@ def test_numbers_dynamodb_cannot_store_are_invalid_per_event(
     assert first["status"] == "invalid"
     assert {"loc": ["payload", "n"], "code": "invalid_number"}.items() <= first["errors"][0].items()
     assert second["status"] == "created"
-    assert len(stream_items(table, "t_a")) == 1
+    assert len(stream_items(table, TENANT_A)) == 1
 
 
 def test_numbers_at_dynamodb_limits_are_stored(client: TestClient, table: Table, headers: dict[str, str]) -> None:
@@ -599,7 +601,7 @@ def test_numbers_at_dynamodb_limits_are_stored(client: TestClient, table: Table,
     }
 
     assert post(client, headers, [make_event(payload=payload)]).json()["results"][0]["status"] == "created"
-    assert len(stream_items(table, "t_a")) == 1
+    assert len(stream_items(table, TENANT_A)) == 1
 
 
 @pytest.mark.parametrize(
@@ -630,7 +632,7 @@ def test_an_unpaired_surrogate_is_invalid_not_a_server_error(
     assert result["errors"] == [
         {"loc": loc, "code": "invalid_string", "msg": "A string must not contain an unpaired surrogate."}
     ]
-    assert stream_items(table, "t_a") == []
+    assert stream_items(table, TENANT_A) == []
 
 
 def test_a_paired_surrogate_escape_is_ordinary_text(client: TestClient, table: Table, headers: dict[str, str]) -> None:
@@ -645,7 +647,7 @@ def test_a_paired_surrogate_escape_is_ordinary_text(client: TestClient, table: T
     response = client.post("/v1/events", headers={**headers, "Content-Type": "application/json"}, content=body)
 
     assert response.json()["results"][0]["status"] == "created"
-    assert opened(stream_items(table, "t_a")[0])["reason"] == "ok \U0001f600"
+    assert opened(stream_items(table, TENANT_A)[0])["reason"] == "ok \U0001f600"
 
 
 class LostResponseRepository(Repository):
@@ -685,13 +687,13 @@ def test_a_commit_whose_response_is_lost_is_not_written_twice(table: Table, fail
     pauses: list[float] = []
     store = EventStore(LostResponseRepository(failure), get_keyring(), sleep=pauses.append)
 
-    results = store.append_batch("t_a", validated_events(2), received_at=datetime.now(UTC))
+    results = store.append_batch(TENANT_A, validated_events(2), received_at=datetime.now(UTC))
 
     assert [(result.status, result.seq) for result in results.values()] == [("created", 1), ("created", 2)]
-    items = stream_items(table, "t_a")
+    items = stream_items(table, TENANT_A)
     assert [item["id"] for item in items] == [results[0].id, results[1].id]
     assert [item["hash"] for item in items] == [results[0].hash, results[1].hash]
-    assert read_head(repository(get_settings()), "t_a", "ws_1").seq == 2
+    assert read_head(repository(get_settings()), TENANT_A, "ws_1").seq == 2
     assert pauses == []
 
 
@@ -700,10 +702,10 @@ def test_a_shredded_tenant_is_refused_with_403_and_nothing_is_stored(
 ) -> None:
     """Ingest after a shred answers a clear 403 instead of sealing under a freshly minted key."""
     assert post(client, headers, [make_event()]).status_code == 200
-    get_keyring().shred("t_a")
+    get_keyring().shred(TENANT_A)
 
     response = post(client, headers, [make_event()])
 
     assert response.status_code == 403
     assert response.json()["message"] == TENANT_SHREDDED
-    assert len(stream_items(table, "t_a")) == 1
+    assert len(stream_items(table, TENANT_A)) == 1

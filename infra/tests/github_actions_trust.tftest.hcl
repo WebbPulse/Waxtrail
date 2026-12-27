@@ -111,3 +111,29 @@ run "production_deploy_role_trusts_only_the_production_environment" {
     error_message = "The production deploy role must trust exactly the production GitHub Environment and nothing else."
   }
 }
+
+run "staging_deploy_role_reads_only_the_isolation_tenants" {
+  command = plan
+
+  variables {
+    environment = "staging"
+  }
+
+  assert {
+    condition     = one(local.github_actions_isolation_statements).actions == ["ssm:GetParameter"] && one(local.github_actions_isolation_statements).resources == ["arn:aws:ssm:us-west-2:123456789012:parameter/waxtrail-staging/e2e-isolation/*"]
+    error_message = "The staging e2e role must read the isolation test tenants' parameters and no others."
+  }
+}
+
+run "production_deploy_role_reads_no_isolation_tenants" {
+  command = plan
+
+  variables {
+    environment = "production"
+  }
+
+  assert {
+    condition     = length(local.github_actions_isolation_statements) == 0
+    error_message = "Production has no isolation test tenants, so its role must not be granted any."
+  }
+}

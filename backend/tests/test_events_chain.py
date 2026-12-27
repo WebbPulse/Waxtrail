@@ -27,9 +27,10 @@ from waxtrail.domains.events.store import (
     request_token,
     stream_pk,
 )
-from waxtrail.keyring import get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
+from .tenants import TENANT_A
 from .test_events_ingest import bearer, make_event, post
 
 if TYPE_CHECKING:
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def headers(table: Table) -> dict[str, str]:
-    """Mint a key for tenant `t_a`.
+    """Mint a key for tenant `TENANT_A`.
 
     Args:
         table: The mocked tables, created first.
@@ -51,7 +52,7 @@ def headers(table: Table) -> dict[str, str]:
         The Authorization header.
     """
     _ = table
-    return bearer("t_a")
+    return bearer(TENANT_A)
 
 
 def stored_events(table: Table, tenant_id: str, organization_id: str = "ws_1") -> list[dict[str, Any]]:
@@ -111,12 +112,12 @@ def test_ingested_events_chain_from_genesis_and_the_head_holds_the_last_hash(
     first = post(client, headers, [make_event(), make_event(payload={"n": 1.5})]).json()["results"]
     second = post(client, headers, [make_event(before={"a": 1}, after={"a": 2}, reason="fix")]).json()["results"]
 
-    items = stored_events(table, "t_a")
+    items = stored_events(table, TENANT_A)
     records = [plaintext(item) for item in items]
     assert items[0]["prev_hash"] == GENESIS_HASH
     assert verify(records) == second[0]["hash"]
     assert [record["hash"] for record in records] == [result["hash"] for result in (*first, *second)]
-    head = read_head(Repository(TABLE, prefix=get_settings().dynamodb_table_prefix), "t_a", "ws_1")
+    head = read_head(Repository(TABLE, prefix=get_settings().dynamodb_table_prefix), TENANT_A, "ws_1")
     assert (head.seq, head.hash) == (3, second[0]["hash"])
     assert head.dirty_since is not None
 
@@ -135,7 +136,7 @@ def test_sensitive_fields_are_sealed_and_hashed_in_plaintext(
     )
     post(client, headers, [event])
 
-    (item,) = stored_events(table, "t_a")
+    (item,) = stored_events(table, TENANT_A)
     for name in ("context", "payload", "before", "after", "reason"):
         assert name not in item
     assert "ip" not in item["actor"]
@@ -153,9 +154,9 @@ def test_a_sealed_value_moved_to_another_event_does_not_open(
 ) -> None:
     """The sealed fields are bound to their stream and sequence."""
     post(client, headers, [make_event(payload={"a": 1}), make_event(payload={"a": 2})])
-    first, second = stored_events(table, "t_a")
+    first, second = stored_events(table, TENANT_A)
 
-    with pytest.raises(Exception, match="authenticate"):
+    with pytest.raises(Exception, match="encryption context"):
         plaintext({**second, "sealed": first["sealed"]})
 
 
@@ -168,7 +169,7 @@ def test_a_replayed_idempotency_key_returns_the_stored_hash(
 
     assert duplicate["status"] == "duplicate"
     assert duplicate["hash"] == created["hash"]
-    assert len(stored_events(table, "t_a")) == 1
+    assert len(stored_events(table, TENANT_A)) == 1
 
 
 class AtomicRepository(Repository):
@@ -199,7 +200,7 @@ def test_concurrent_writers_to_one_stream_build_one_linear_chain() -> None:
         created: list[int] = []
         for batch in range(batches_each):
             events = [(index, validated(payload={"w": writer, "b": batch, "i": index})) for index in range(batch_size)]
-            results = store.append_batch("t_a", events, received_at=datetime.now(UTC))
+            results = store.append_batch(TENANT_A, events, received_at=datetime.now(UTC))
             created.extend(result.seq for result in results.values() if result.seq is not None)
         return created
 
@@ -207,11 +208,11 @@ def test_concurrent_writers_to_one_stream_build_one_linear_chain() -> None:
         seqs = [seq for created in pool.map(write, range(writers)) for seq in created]
 
     repo = Repository(TABLE, prefix=prefix)
-    stream = repo.query_pages(Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#"), consistent=True)
+    stream = repo.query_pages(Key("PK").eq(stream_pk(TENANT_A, "ws_1")) & Key("SK").begins_with("E#"), consistent=True)
     items = list(repo.iter_all(stream, reason="completeness-check"))
     assert sorted(seqs) == list(range(1, len(items) + 1))
     assert len(items) > 0
-    head = read_head(repo, "t_a", "ws_1")
+    head = read_head(repo, TENANT_A, "ws_1")
     assert verify([plaintext(item) for item in items]) == head.hash
     assert head.seq == len(items)
 
@@ -237,7 +238,7 @@ class InterleavingRepository(Repository):
         """
         competitor, self.competitor = self.competitor, None
         if competitor is not None:
-            competitor.append_batch("t_a", [(0, validated(action="issue.deleted"))], received_at=datetime.now(UTC))
+            competitor.append_batch(TENANT_A, [(0, validated(action="issue.deleted"))], received_at=datetime.now(UTC))
         super().transact_write(actions, client_request_token=client_request_token)
 
 
@@ -249,11 +250,13 @@ def test_a_writer_that_loses_the_head_rechains_onto_the_winner() -> None:
     competitor = EventStore(Repository(TABLE, prefix=prefix), keyring)
     store = EventStore(InterleavingRepository(competitor), keyring, sleep=lambda _: None)
 
-    results = store.append_batch("t_a", [(0, validated()), (1, validated())], received_at=datetime.now(UTC))
+    results = store.append_batch(TENANT_A, [(0, validated()), (1, validated())], received_at=datetime.now(UTC))
 
     assert [results[0].seq, results[1].seq] == [2, 3]
     events = Repository(TABLE, prefix=prefix)
-    stream = events.query_pages(Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#"), consistent=True)
+    stream = events.query_pages(
+        Key("PK").eq(stream_pk(TENANT_A, "ws_1")) & Key("SK").begins_with("E#"), consistent=True
+    )
     items = list(events.iter_all(stream, reason="completeness-check"))
     records = [plaintext(item) for item in items]
     assert records[0]["action"] == "issue.deleted"
@@ -267,12 +270,12 @@ def test_the_head_is_marked_dirty_in_one_stable_shard(
     """A moved head gets a `D#` mark in the sparse `dirty` index; its shard and age stay put as it moves."""
     _ = table
     repo = Repository(TABLE, prefix=get_settings().dynamodb_table_prefix)
-    key = {"PK": dirty_pk("t_a", "ws_1"), "SK": DIRTY_SK}
+    key = {"PK": dirty_pk(TENANT_A, "ws_1"), "SK": DIRTY_SK}
     post(client, headers, [make_event()])
     first = repo.get(key, consistent=True)
     post(client, headers, [make_event()])
     second = repo.get(key, consistent=True)
-    head_item = repo.get({"PK": stream_pk("t_a", "ws_1"), "SK": "HEAD"}, consistent=True)
+    head_item = repo.get({"PK": stream_pk(TENANT_A, "ws_1"), "SK": "HEAD"}, consistent=True)
     assert first is not None
     assert second is not None
     assert head_item is not None
@@ -293,7 +296,7 @@ def test_numbers_that_are_accepted_verify_after_a_round_trip(
     result = post(client, headers, [make_event(payload={"n": number}, after={"list": [number]})]).json()["results"][0]
 
     assert result["status"] == "created"
-    (item,) = stored_events(table, "t_a")
+    (item,) = stored_events(table, TENANT_A)
     assert verify([plaintext(item)]) == result["hash"]
 
 
@@ -306,21 +309,21 @@ def test_floats_too_large_to_round_trip_are_refused(
 
     assert result["status"] == "invalid"
     assert result["errors"][0]["code"] == "invalid_number"
-    assert stored_events(table, "t_a") == []
+    assert stored_events(table, TENANT_A) == []
 
 
 def test_an_existing_event_item_is_never_overwritten(table: Table) -> None:
     """Every event put is conditional, so a head that lags its events cannot clobber one."""
     settings = get_settings()
     store = EventStore(repository(settings), get_keyring(), sleep=lambda _: None)
-    store.append_batch("t_a", [(0, validated())], received_at=datetime.now(UTC))
-    (original,) = stored_events(table, "t_a")
+    store.append_batch(TENANT_A, [(0, validated())], received_at=datetime.now(UTC))
+    (original,) = stored_events(table, TENANT_A)
     table.delete_item(Key={"PK": original["PK"], "SK": "HEAD"})
 
-    results = store.append_batch("t_a", [(0, validated())], received_at=datetime.now(UTC))
+    results = store.append_batch(TENANT_A, [(0, validated())], received_at=datetime.now(UTC))
 
     assert [result.status for result in results.values()] == ["stream_busy"]
-    assert stored_events(table, "t_a") == [original]
+    assert stored_events(table, TENANT_A) == [original]
 
 
 def test_free_text_names_and_labels_are_stored_only_sealed(
@@ -340,7 +343,7 @@ def test_free_text_names_and_labels_are_stored_only_sealed(
     )
     result = post(client, headers, [event]).json()["results"][0]
 
-    (item,) = stored_events(table, "t_a")
+    (item,) = stored_events(table, TENANT_A)
     stored = repr(item)
     for secret in ("Ada Lovelace", "Ada's laptop", "Grace Hopper", "Ada's medical notes", "192.0.2.1"):
         assert secret not in stored
@@ -365,9 +368,9 @@ def test_free_text_names_and_labels_are_stored_only_sealed(
         ("target_id", "d_forged"),
         ("target_type", "invoice"),
         ("environment", "staging"),
-        (CORRELATION_PK, "C#t_a#ws_1#c_forged"),
+        (CORRELATION_PK, f"C#{TENANT_A}#ws_1#c_forged"),
         (CORRELATION_SK, "2020-01-01T00:00:00+00:00#evt_forged"),
-        ("PK", "S#t_a#ws_2"),
+        ("PK", f"S#{TENANT_A}#ws_2"),
         ("SK", "E#00000000000000000009"),
     ],
 )
@@ -386,7 +389,7 @@ def test_an_index_attribute_that_disagrees_with_the_hashed_record_is_refused(
             )
         ],
     )
-    (item,) = stored_events(table, "t_a")
+    (item,) = stored_events(table, TENANT_A)
     assert plaintext(item)["id"] == item["id"]
     opened = get_keyring().decrypt(
         str(item["tenant_id"]),
@@ -404,7 +407,7 @@ def test_an_index_attribute_added_to_an_event_without_one_is_refused(
 ) -> None:
     """An event with no target or correlation cannot be made to show up under one."""
     post(client, headers, [make_event(target=None, context={})])
-    (item,) = stored_events(table, "t_a")
+    (item,) = stored_events(table, TENANT_A)
     opened = get_keyring().decrypt(
         str(item["tenant_id"]),
         str(item["sealed"]),
@@ -412,7 +415,11 @@ def test_an_index_attribute_added_to_an_event_without_one_is_refused(
         bindings=event_bindings(str(item["PK"]), int(item["seq"])),
     )
 
-    for name, forged in (("target_id", "d_1"), (CORRELATION_PK, "C#t_a#ws_1#c_1"), ("environment", "production")):
+    for name, forged in (
+        ("target_id", "d_1"),
+        (CORRELATION_PK, f"C#{TENANT_A}#ws_1#c_1"),
+        ("environment", "production"),
+    ):
         with pytest.raises(DerivedAttributeMismatchError, match=name):
             open_record({**item, name: forged}, opened)
 
@@ -448,7 +455,7 @@ def test_each_chunk_carries_a_deterministic_request_token_reused_on_retry() -> N
     store = EventStore(repo, get_keyring(), sleep=lambda _: None)
     events = [(0, validated()), (1, validated())]
 
-    store.append_batch("t_a", events, received_at=datetime.now(UTC))
+    store.append_batch(TENANT_A, events, received_at=datetime.now(UTC))
 
     (first_token, first_actions), (second_token, second_actions) = repo.calls
     ids = [str(item["id"]) for item in stored_events_by_repo(repo)]
@@ -461,7 +468,7 @@ def test_each_chunk_carries_a_deterministic_request_token_reused_on_retry() -> N
 
 
 def stored_events_by_repo(repo: Repository) -> list[dict[str, Any]]:
-    """Read stream `t_a`/`ws_1`'s event items through a repository.
+    """Read stream `TENANT_A`/`ws_1`'s event items through a repository.
 
     Args:
         repo: The event repository.
@@ -469,7 +476,7 @@ def stored_events_by_repo(repo: Repository) -> list[dict[str, Any]]:
     Returns:
         The items in sequence order.
     """
-    condition = Key("PK").eq(stream_pk("t_a", "ws_1")) & Key("SK").begins_with("E#")
+    condition = Key("PK").eq(stream_pk(TENANT_A, "ws_1")) & Key("SK").begins_with("E#")
     return [
         dict(item) for item in repo.iter_all(repo.query_pages(condition, consistent=True), reason="completeness-check")
     ]

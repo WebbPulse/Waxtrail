@@ -16,9 +16,10 @@ from waxtrail.domains.events.query_router import (
     event_query,
 )
 from waxtrail.domains.events.store import actor_partition
-from waxtrail.keyring import get_keyring
 from waxtrail.offboarding import shred_tenant
+from waxtrail.sealing import get_keyring
 
+from .tenants import TENANT_A, TENANT_B
 from .test_events_ingest import bearer, make_event, post, stream_items
 from .test_events_verify import app_client, events
 
@@ -73,7 +74,7 @@ def at(position: int) -> datetime:
     return BASE + timedelta(seconds=position)
 
 
-def seed(client: TestClient, tenant_id: str = "t_a") -> None:
+def seed(client: TestClient, tenant_id: str = TENANT_A) -> None:
     """Store every `SEEDED` event in tenant `tenant_id`'s `ws_1` stream, one batch each.
 
     Args:
@@ -89,7 +90,7 @@ def seed(client: TestClient, tenant_id: str = "t_a") -> None:
         assert response.status_code == 200, response.text
 
 
-def listing(client: TestClient, tenant_id: str = "t_a", **params: str | int) -> httpx2.Response:
+def listing(client: TestClient, tenant_id: str = TENANT_A, **params: str | int) -> httpx2.Response:
     """Call `GET /v1/events` for organization `ws_1` with a read key.
 
     Args:
@@ -267,16 +268,16 @@ def test_a_page_that_runs_out_of_read_budget_resumes_where_it_stopped(client: Te
 
 def test_a_tenant_never_reads_another_tenants_events(client: TestClient) -> None:
     """The same organization id under another tenant is another log, and cursors do not cross."""
-    seed(client, "t_a")
-    seed(client, "t_b")
-    post(client, bearer("t_b"), [make_event(actor={"id": "usr_9"}, occurred_at=at(3).isoformat())])
+    seed(client, TENANT_A)
+    seed(client, TENANT_B)
+    post(client, bearer(TENANT_B), [make_event(actor={"id": "usr_9"}, occurred_at=at(3).isoformat())])
 
-    mine = listing(client, "t_a", limit=2).json()
-    theirs = listing(client, "t_b", actor="usr_9").json()
-    crossed = listing(client, "t_b", limit=2, cursor=mine["next_cursor"])
+    mine = listing(client, TENANT_A, limit=2).json()
+    theirs = listing(client, TENANT_B, actor="usr_9").json()
+    crossed = listing(client, TENANT_B, limit=2, cursor=mine["next_cursor"])
 
-    assert listing(client, "t_a", actor="usr_9").json()["events"] == []
-    assert {event["tenant_id"] for event in listing(client, "t_a").json()["events"]} == {"t_a"}
+    assert listing(client, TENANT_A, actor="usr_9").json()["events"] == []
+    assert {event["tenant_id"] for event in listing(client, TENANT_A).json()["events"]} == {TENANT_A}
     assert [event["actor"]["id"] for event in theirs["events"]] == ["usr_9"]
     assert crossed.status_code == 400
     assert crossed.json()["message"] == INVALID_CURSOR
@@ -297,12 +298,12 @@ def test_a_cursor_only_continues_the_listing_it_came_from(client: TestClient) ->
 def test_a_forged_index_entry_is_caught_not_returned(client: TestClient, table: Table) -> None:
     """An event whose index key was moved to another actor fails its integrity check."""
     seed(client)
-    item = next(item for item in stream_items(table, "t_a") if int(item["seq"]) == 1)
+    item = next(item for item in stream_items(table, TENANT_A) if int(item["seq"]) == 1)
     table.update_item(
         Key={"PK": item["PK"], "SK": item["SK"]},
         UpdateExpression="SET #a = :a",
         ExpressionAttributeNames={"#a": ACTOR_PK},
-        ExpressionAttributeValues={":a": actor_partition("t_a", "ws_1", "usr_3")},
+        ExpressionAttributeValues={":a": actor_partition(TENANT_A, "ws_1", "usr_3")},
     )
 
     response = listing(client, actor="usr_3")
@@ -313,7 +314,7 @@ def test_a_forged_index_entry_is_caught_not_returned(client: TestClient, table: 
 
 def test_listing_needs_the_read_scope(client: TestClient) -> None:
     """A write-only key is refused, and so is no key at all."""
-    write_only = client.get("/v1/events", headers=bearer("t_a"), params={"organization_id": "ws_1"})
+    write_only = client.get("/v1/events", headers=bearer(TENANT_A), params={"organization_id": "ws_1"})
     anonymous = client.get("/v1/events", params={"organization_id": "ws_1"})
 
     assert write_only.status_code == 403
@@ -334,7 +335,7 @@ def test_listing_needs_the_read_scope(client: TestClient) -> None:
 )
 def test_malformed_filters_are_refused(client: TestClient, params: dict[str, str | int]) -> None:
     """A target id without a type, an empty or naive time range, or a bad limit is a 422."""
-    response = client.get("/v1/events", headers=bearer("t_a", READ), params={"organization_id": "ws_1", **params})
+    response = client.get("/v1/events", headers=bearer(TENANT_A, READ), params={"organization_id": "ws_1", **params})
 
     assert response.status_code == 422
 
@@ -342,7 +343,7 @@ def test_malformed_filters_are_refused(client: TestClient, params: dict[str, str
 def test_a_shredded_tenant_cannot_be_listed(client: TestClient) -> None:
     """Once a tenant's key is destroyed its events cannot be read, and the API says why."""
     seed(client)
-    shred_tenant(get_keyring(), events(), "t_a")
+    shred_tenant(get_keyring(), events(), TENANT_A)
 
     response = listing(client)
 
