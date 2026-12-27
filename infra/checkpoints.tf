@@ -204,8 +204,6 @@ module "checkpoint_lambda" {
     CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
   }
 
-  reserved_concurrent_executions = 1
-
   log_retention_days    = 7
   log_format            = "JSON"
   application_log_level = "INFO"
