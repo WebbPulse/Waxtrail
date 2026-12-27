@@ -61,7 +61,8 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
-  first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  first, cursor sealed under the tenant KEK), `GET /v1/events/{seq}` (one
+  event of one organization, same key and integrity check), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
   `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
   (Bearer API key with `events:read`, the caller's own tenant only: the stream's
