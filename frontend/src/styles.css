@@ -137,6 +137,10 @@ pre {
   gap: 0.25rem 0.75rem;
 }
 
+.wt-match-count {
+  color: var(--wp-color-muted-foreground);
+}
+
 .wt-zone {
   display: flex;
   margin-left: auto;

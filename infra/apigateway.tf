@@ -46,7 +46,7 @@ module "api_certificate" {
 
 module "api" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "2.83.0"
+  version = "2.103.0"
 
   name = "${local.prefix}-api"
 
@@ -83,7 +83,6 @@ module "api" {
     requestTime             = "$context.requestTime"
     httpMethod              = "$context.httpMethod"
     routeKey                = "$context.routeKey"
-    path                    = "$context.path"
     status                  = "$context.status"
     responseLength          = "$context.responseLength"
     integrationErrorMessage = "$context.integrationErrorMessage"

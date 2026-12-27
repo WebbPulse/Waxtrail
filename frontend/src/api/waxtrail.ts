@@ -13,6 +13,7 @@ import { hasStatus } from './errors';
 import {
   ApiKeyPageSchema,
   AuditEventSchema,
+  EventCountSchema,
   EventExportSchema,
   EventPageSchema,
   FacetsSchema,
@@ -21,6 +22,7 @@ import {
   VerificationSchema,
   type ApiKey,
   type AuditEvent,
+  type EventCount,
   type EventExport,
   type ExportFormat,
   type Facets,
@@ -85,6 +87,12 @@ export interface WaxtrailApi {
     cursor?: string,
     signal?: AbortSignal,
   ) => Promise<PagedResponse<AuditEvent>>;
+  /** Counts the events that match the filters, or a lower bound when there are very many. */
+  countEvents: (
+    organizationId: string,
+    filters: EventFilters,
+    signal?: AbortSignal,
+  ) => Promise<EventCount>;
   /** Reads one event by its sequence, or null when the organization has none there. */
   readEvent: (
     organizationId: string,
@@ -179,6 +187,14 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         total: null,
         total_is_lower_bound: false,
       };
+    },
+    countEvents: async (organizationId, filters, signal) => {
+      const { data } = await client.get('/v1/events', {
+        query: { ...eventSelection(organizationId, filters), include_total: true, limit: 1 },
+        ...(signal ? { signal } : {}),
+        parse: EventCountSchema,
+      });
+      return data;
     },
     readEvent: async (organizationId, seq, signal) => {
       try {
