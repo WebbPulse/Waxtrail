@@ -7,6 +7,7 @@ from typing import Literal
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
+from webbpulse.isolation_markers import isolation_public
 
 from waxtrail.db import repository
 from waxtrail.settings import get_settings
@@ -45,7 +46,7 @@ def database_status() -> DatabaseStatus:
     return "healthy" if table_status == "ACTIVE" else "unavailable"
 
 
-@router.get("/")
+@router.get("/", openapi_extra=isolation_public())
 async def root() -> RootResponse:
     """Return the service name and version, for a quick reachability check.
 
@@ -55,7 +56,11 @@ async def root() -> RootResponse:
     return RootResponse(service="waxtrail", version=VERSION)
 
 
-@router.get("/health", responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}})
+@router.get(
+    "/health",
+    responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}},
+    openapi_extra=isolation_public(),
+)
 def health(response: Response) -> HealthResponse:
     """Report liveness and the table's state, answering 503 when the table is unreachable.
 

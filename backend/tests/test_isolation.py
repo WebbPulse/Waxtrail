@@ -1,0 +1,400 @@
+"""Cross-tenant isolation over every route, through the shared `webbpulse.e2e.isolation` kit.
+
+Waxtrail's tenant is the bearer API key's, never a path parameter, so the kit's walk sends
+every route as tenant B with tenant A's resource ids and checks that B is refused or learns
+nothing of A. Both tenants record events under the same organization id and the same
+idempotency key, so an organization or idempotency lookup that dropped the tenant would hand
+one tenant the other's stream. Every route is probed, apart from the two public status routes.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Final
+
+import pytest
+from fastapi.testclient import TestClient
+from webbpulse.e2e.isolation import (
+    DEFAULT_ORG_PARAMS,
+    PUBLIC_REASON,
+    IsolationCase,
+    IsolationOrg,
+    IsolationSeeding,
+    Tenant,
+    assert_isolated,
+    fastapi_routes,
+)
+from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint
+from webbpulse.tenancy.core import Org, new_org_id
+
+from waxtrail.db import repository
+from waxtrail.settings import get_settings
+from waxtrail.wiring import build_app
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
+
+    from fastapi import FastAPI
+    from mypy_boto3_dynamodb.service_resource import Table
+    from webbpulse.e2e.isolation import IsolationReport, IsolationSeed, JsonValue, ProbeResponse, Requester
+
+ADMIN_SCOPES: Final = ("org:manage", "events:write", "events:read")
+"""The scopes of the key each tenant's principal presents."""
+
+SHARED_ORGANIZATION_ID: Final = "acme"
+"""The organization id both tenants record under, so only the tenant tells their streams apart."""
+
+SHARED_IDEMPOTENCY_KEY: Final = "isolation-seed"
+"""The idempotency key both tenants' seeded events carry."""
+
+ORGANIZATION_QUERY: Final = {"organization_id": SHARED_ORGANIZATION_ID}
+"""The required query of the event list and verify routes."""
+
+TENANT_PATH_PARAMS: Final = frozenset({*DEFAULT_ORG_PARAMS, "tenant_id"})
+"""Path parameter names that would name a tenant, which no Waxtrail route takes."""
+
+
+@dataclass(frozen=True)
+class SeededTenant:
+    """What the seeding hook made in one tenant, for the owner controls after the walk.
+
+    Attributes:
+        event: The event body the tenant recorded.
+        event_id: The recorded event's id.
+        key_id: The id of the target API key minted in the tenant.
+        key_secret: The target key's plaintext.
+    """
+
+    event: dict[str, JsonValue]
+    event_id: str
+    key_id: str
+    key_secret: str
+
+
+@dataclass(frozen=True)
+class KeyRequester:
+    """Sends requests to the app as one tenant's API key.
+
+    Attributes:
+        client: The test client over the app.
+        authorization: The `Authorization` header value.
+    """
+
+    client: TestClient
+    authorization: str
+
+    def request(
+        self, method: str, url: str, /, *, json: JsonValue = None, params: Mapping[str, str] | None = None
+    ) -> ProbeResponse:
+        """Send one request with the tenant's key.
+
+        Args:
+            method: The HTTP method.
+            url: The path.
+            json: The JSON body, or `None` for no body.
+            params: The query parameters, if any.
+
+        Returns:
+            The response.
+        """
+        return self.client.request(
+            method, url, json=json, params=dict(params or {}), headers={"Authorization": self.authorization}
+        )
+
+
+@dataclass
+class SeedLog:
+    """The seeded resources by tenant id, filled in by the seeding hook.
+
+    Attributes:
+        by_tenant: Each tenant's seeded resources.
+    """
+
+    by_tenant: dict[str, SeededTenant] = field(default_factory=dict)
+
+
+def key_store() -> DynamoApiKeyStore:
+    """Return the store over the mocked `api-keys` table.
+
+    Returns:
+        The API key store.
+    """
+    return DynamoApiKeyStore(repository(get_settings(), API_KEYS_TABLE))
+
+
+def event_for(tenant_id: str) -> dict[str, JsonValue]:
+    """Build the event a tenant records, carrying text only that tenant may see.
+
+    Args:
+        tenant_id: The tenant.
+
+    Returns:
+        The event body.
+    """
+    return {
+        "organization_id": SHARED_ORGANIZATION_ID,
+        "idempotency_key": SHARED_IDEMPOTENCY_KEY,
+        "action": "document.shared",
+        "occurred_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        "actor": {"id": f"usr-{tenant_id.lower()}", "name": f"Actor of {tenant_id}"},
+        "target": {"type": "document", "id": f"doc-{tenant_id.lower()}"},
+        "payload": {"marker": f"payload-{secrets.token_hex(8)}"},
+        "reason": f"reason-{secrets.token_hex(8)}",
+    }
+
+
+def text_markers(event: Mapping[str, JsonValue]) -> tuple[str, ...]:
+    """Every string in an event apart from its time and the values both tenants share.
+
+    Args:
+        event: The event body.
+
+    Returns:
+        The strings only the recording tenant may see.
+    """
+    found: list[str] = []
+    pending: list[JsonValue] = [value for name, value in event.items() if name != "occurred_at"]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+    shared = {SHARED_ORGANIZATION_ID, SHARED_IDEMPOTENCY_KEY, "document.shared", "document"}
+    return tuple(marker for marker in found if marker not in shared)
+
+
+@pytest.fixture
+def waxtrail_app(aws_credentials: None, table: Table) -> FastAPI:
+    """Build the whole app over mocked AWS with every table in place.
+
+    Args:
+        aws_credentials: The package fixture that sets fake credentials and mocks AWS.
+        table: The event table, created with every other table.
+
+    Returns:
+        The app.
+    """
+    _ = (aws_credentials, table)
+    return build_app()
+
+
+@pytest.fixture
+def isolation_client(waxtrail_app: FastAPI) -> Iterator[TestClient]:
+    """Serve the app for every tenant's requester.
+
+    Args:
+        waxtrail_app: The app.
+
+    Yields:
+        One test client, shared by both tenants.
+    """
+    with TestClient(waxtrail_app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def isolation_app(waxtrail_app: FastAPI) -> FastAPI:
+    """Walk the whole app.
+
+    Args:
+        waxtrail_app: The app.
+
+    Returns:
+        The app.
+    """
+    return waxtrail_app
+
+
+@pytest.fixture
+def isolation_orgs() -> tuple[IsolationOrg, ...]:
+    """Two tenants, named as Waxtrail names them: by the tenant id their keys carry.
+
+    Returns:
+        The tenants, as the kit's orgs.
+    """
+    created: list[IsolationOrg] = []
+    for index in range(2):
+        org_id = new_org_id()
+        org = Org(
+            org_id=org_id,
+            slug=f"tenant-{org_id.lower()}",
+            name=f"Waxtrail tenant {index} {secrets.token_hex(4)}",
+            status="active",
+            created_at=datetime.now(UTC),
+        )
+        created.append(IsolationOrg(org=org, owner_user_id=f"service:{org_id}", markers=(org.name,)))
+    return tuple(created)
+
+
+@pytest.fixture
+def isolation_requester(isolation_client: TestClient) -> Callable[[IsolationOrg], Requester]:
+    """Present an admin key minted by hand in each tenant, as an operator bootstraps one.
+
+    Args:
+        isolation_client: The test client over the app.
+
+    Returns:
+        The factory of per-tenant requesters.
+    """
+
+    def requester(org: IsolationOrg) -> Requester:
+        """Mint the tenant's admin key and send as it.
+
+        Args:
+            org: The tenant.
+
+        Returns:
+            The requester.
+        """
+        minted = mint(
+            user_id=org.owner_user_id, tenant_id=org.org.org_id, scopes=ADMIN_SCOPES, kind="service", store=key_store()
+        )
+        return KeyRequester(isolation_client, f"Bearer {minted.plaintext}")
+
+    return requester
+
+
+@pytest.fixture
+def seed_log() -> SeedLog:
+    """Collect what the seeding hook made.
+
+    Returns:
+        An empty log.
+    """
+    return SeedLog()
+
+
+@pytest.fixture
+def isolation_seed(seed_log: SeedLog) -> IsolationSeed:
+    """Record one event and mint one target key in a tenant, through the API.
+
+    Args:
+        seed_log: Where each tenant's resources are kept for the owner controls.
+
+    Returns:
+        The seeding hook.
+    """
+
+    def seed(tenant: Tenant) -> IsolationSeeding:
+        """Seed one tenant.
+
+        Args:
+            tenant: The tenant.
+
+        Returns:
+            Its ids and markers, and the bodies of the routes that need a valid one.
+        """
+        event = event_for(tenant.org.org_id)
+        ingested = tenant.requester.request("POST", "/v1/events", json={"events": [event]})
+        assert ingested.status_code == 200, ingested.text
+        result = _first_result(ingested.text)
+        assert result["status"] == "created", result
+        minted = tenant.requester.request(
+            "POST", "/v1/api-keys", json={"name": "isolation-target", "scopes": ["events:read"]}
+        )
+        assert minted.status_code == 201, minted.text
+        key = _json_object(minted.text)
+        seeded = SeededTenant(
+            event=event, event_id=str(result["id"]), key_id=str(key["key_id"]), key_secret=str(key["secret"])
+        )
+        seed_log.by_tenant[tenant.org.org_id] = seeded
+        markers = dict(enumerate(text_markers(event)))
+        return IsolationSeeding(
+            params={
+                "key_id": seeded.key_id,
+                "key_secret": seeded.key_secret,
+                "event_id": seeded.event_id,
+                "event_hash": str(result["hash"]),
+                **{f"event_text_{index}": marker for index, marker in markers.items()},
+            },
+            bodies={
+                ("POST", "/v1/events"): {"events": [event]},
+                ("POST", "/v1/api-keys"): {"name": "intruder", "scopes": ["events:read"]},
+            },
+        )
+
+    return seed
+
+
+@pytest.fixture
+def isolation_overrides() -> tuple[IsolationCase, ...]:
+    """Send the organization both tenants share to the routes that require one.
+
+    Returns:
+        The cases for the event list and verify routes.
+    """
+    return (
+        IsolationCase(method="GET", path="/v1/events", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
+    )
+
+
+def _json_object(text: str) -> dict[str, JsonValue]:
+    """Parse a response body that must be a JSON object.
+
+    Args:
+        text: The body.
+
+    Returns:
+        The object.
+    """
+    value: object = json.loads(text)
+    assert isinstance(value, dict)
+    return {str(key): item for key, item in value.items()}
+
+
+def _first_result(text: str) -> dict[str, JsonValue]:
+    """Return the first per-event result of an ingest response.
+
+    Args:
+        text: The ingest response body.
+
+    Returns:
+        The result.
+    """
+    results = _json_object(text)["results"]
+    assert isinstance(results, list)
+    first = results[0]
+    assert isinstance(first, dict)
+    return first
+
+
+def test_no_route_names_a_tenant_in_its_path(waxtrail_app: FastAPI) -> None:
+    """The tenant comes from the API key alone, so the kit's default tenant parameters stand."""
+    named = {
+        path for _, path in fastapi_routes(waxtrail_app) if any(f"{{{name}}}" in path for name in TENANT_PATH_PARAMS)
+    }
+
+    assert named == set()
+
+
+def test_tenants_cannot_reach_each_others_data(
+    isolation_report: IsolationReport,
+    isolation_tenants: tuple[Tenant, ...],
+    isolation_client: TestClient,
+    seed_log: SeedLog,
+) -> None:
+    """Every route refuses the other tenant or answers without its data, and nothing of the owner's moves."""
+    assert_isolated(isolation_report)
+    assert {(exemption.method, exemption.path, exemption.reason) for exemption in isolation_report.exemptions} == {
+        ("GET", "/", PUBLIC_REASON),
+        ("GET", "/health", PUBLIC_REASON),
+    }
+    for tenant in isolation_tenants:
+        seeded = seed_log.by_tenant[tenant.org.org_id]
+        listed = _json_object(tenant.requester.request("GET", "/v1/events", params=ORGANIZATION_QUERY).text)
+        events = listed["events"]
+        assert isinstance(events, list)
+        assert [event["id"] for event in events if isinstance(event, dict)] == [seeded.event_id]
+        keys = _json_object(tenant.requester.request("GET", "/v1/api-keys").text)["items"]
+        assert isinstance(keys, list)
+        target = next(key for key in keys if isinstance(key, dict) and key["key_id"] == seeded.key_id)
+        assert not target.get("revoked_at")
+        still_live = KeyRequester(isolation_client, f"Bearer {seeded.key_secret}")
+        assert still_live.request("GET", "/v1/events", params=ORGANIZATION_QUERY).status_code == 200
