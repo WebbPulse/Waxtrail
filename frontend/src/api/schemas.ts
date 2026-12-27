@@ -104,6 +104,30 @@ export const VerificationSchema = z.object({
 /** What the API found when it recomputed part of an organization's hash chain. */
 export type Verification = z.infer<typeof VerificationSchema>;
 
+/** One recorded check of an organization's whole chain. */
+export const CheckRunSchema = z.object({
+  run_id: z.string(),
+  organization_id: z.string(),
+  status: z.enum(['unfinished', 'passed', 'failed']),
+  started_at: z.string(),
+  updated_at: z.string(),
+  key_id: z.string(),
+  to_seq: z.number().int(),
+  checked: z.number().int(),
+  head_seq: z.number().int(),
+  checkpoint: VerificationSchema.shape.checkpoint,
+  broken_link: VerificationSchema.shape.broken_link,
+});
+
+/** One recorded check of an organization's whole chain. */
+export type CheckRun = z.infer<typeof CheckRunSchema>;
+
+/** One page of recorded checks, newest first. */
+export const CheckRunPageSchema = z.object({
+  runs: z.array(CheckRunSchema),
+  next_cursor: z.string().nullish(),
+});
+
 /** What a key may do. */
 export const ScopeSchema = z.enum(['events:write', 'events:read', 'org:manage']);
 

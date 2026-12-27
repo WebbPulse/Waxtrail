@@ -11,6 +11,7 @@ import {
   ExportFormatSchema,
   type ApiKey,
   type AuditEvent,
+  type CheckRun,
   type EventExport,
   type ExportError,
   type Outcome,
@@ -204,6 +205,8 @@ export interface SampleApiOptions {
   keys?: readonly ApiKey[];
   /** Why every export fails. They succeed when absent. */
   exportError?: ExportError;
+  /** The recorded checks of every organization, newest first. None when absent. */
+  checks?: readonly CheckRun[];
   /** What the key says it is, where that differs from the sample admin key. */
   identity?: Partial<Identity>;
 }
@@ -214,12 +217,41 @@ const NewKeySchema = ApiKeySchema.pick({ name: true, scopes: true, expires_at: t
 /** What the sample API reads of an export request: a format and the event filters. */
 const NewExportSchema = z.object({ format: ExportFormatSchema }).catchall(z.string());
 
+/** What the sample API reads of a request for a recorded check. */
+const NewCheckSchema = z.object({ organization_id: z.string(), run_id: z.string().optional() });
+
 /** A sample export and what it will finish as. */
 interface SampleExport {
   /** What the API answers once it has finished. */
   finished: EventExport;
   /** How often it has been read. */
   reads: number;
+}
+
+/**
+ * Builds past checks of a sample organization, one a day.
+ *
+ * @param count - How many there are.
+ * @param newest - What sets the newest one apart.
+ * @returns The checks, newest first.
+ */
+export function sampleChecks(count: number, newest: Partial<CheckRun> = {}): CheckRun[] {
+  return Array.from({ length: count }, (_, age) => {
+    const started = NEWEST - 7_200_000 - age * 86_400_000;
+    const covered = Math.max(1200 - age * 20, 1);
+    return {
+      run_id: `01MAX${String(count - age).padStart(21, '0')}`,
+      organization_id: SAMPLE_ORGANIZATION,
+      status: 'passed',
+      started_at: new Date(started).toISOString(),
+      updated_at: new Date(started + 4000).toISOString(),
+      key_id: 'key_auditor',
+      to_seq: covered,
+      checked: covered,
+      head_seq: covered,
+      ...(age === 0 ? newest : {}),
+    };
+  });
 }
 
 /** The start of the sample key that a person is signed in with. */
@@ -292,8 +324,10 @@ export function createSampleFetch({
   apiKey,
   keys = SAMPLE_KEYS,
   exportError,
+  checks = [],
   identity,
 }: SampleApiOptions = {}): typeof globalThis.fetch {
+  const recorded = checks.map((run) => ({ ...run }));
   const chains = new Map([
     [SAMPLE_ORGANIZATION, sampleChain(SAMPLE_ORGANIZATION, total, brokenAt)],
     [OTHER_SAMPLE_ORGANIZATION, sampleChain(OTHER_SAMPLE_ORGANIZATION, OTHER_TOTAL)],
@@ -491,6 +525,69 @@ export function createSampleFetch({
   }
 
   /**
+   * Lists the recorded checks of an organization, newest first.
+   *
+   * @param query - The request's search parameters.
+   * @returns The page.
+   */
+  function listChecks(query: URLSearchParams): Response {
+    const cursor = query.get('cursor');
+    const limit = Number(query.get('limit') ?? 50);
+    const known = recorded.filter(
+      ({ organization_id: owner, run_id: runId }) =>
+        owner === query.get('organization_id') && (cursor === null || runId < cursor),
+    );
+    const runs = known.slice(0, limit);
+    return json({
+      runs,
+      ...(known.length > limit ? { next_cursor: runs.at(-1)?.run_id } : {}),
+    });
+  }
+
+  /**
+   * Verifies the next page of a recorded check, starting one when none is named.
+   *
+   * @param request - The request.
+   * @returns Where the check stands.
+   */
+  async function recordCheck(request: Request): Promise<Response> {
+    const { organization_id: organization, run_id: runId } = NewCheckSchema.parse(
+      await request.json(),
+    );
+    const head = (await (chains.get(organization) ?? Promise.resolve([]))).length;
+    const now = new Date().toISOString();
+    let run = recorded.find((known) => known.run_id === runId);
+    if (!run) {
+      run = {
+        run_id: `01MB${String(recorded.length + 1).padStart(22, '0')}`,
+        organization_id: organization,
+        status: 'unfinished',
+        started_at: now,
+        updated_at: now,
+        key_id: 'key_console',
+        to_seq: 0,
+        checked: 0,
+        head_seq: head,
+      };
+      recorded.unshift(run);
+    }
+    const end = Math.min(run.to_seq + VERIFY_PAGE, head);
+    const broken = brokenAt !== undefined && brokenAt > run.to_seq && brokenAt <= end;
+    Object.assign(run, {
+      updated_at: now,
+      to_seq: broken ? brokenAt - 1 : end,
+      checked: broken ? brokenAt : end,
+      status: broken ? 'failed' : end === head ? 'passed' : 'unfinished',
+      ...(broken
+        ? {
+            broken_link: { seq: brokenAt, reason: 'the stored event does not match its hash' },
+          }
+        : {}),
+    } satisfies Partial<CheckRun>);
+    return json(run);
+  }
+
+  /**
    * Answers who the key is, one organization to a page.
    *
    * @param query - The request's search parameters.
@@ -550,6 +647,9 @@ export function createSampleFetch({
     if (url.pathname === '/v1/verify') {
       return verify(await chain, url.searchParams);
     }
+    if (url.pathname === '/v1/verify-runs') {
+      return request.method === 'POST' ? recordCheck(request) : listChecks(url.searchParams);
+    }
     if (url.pathname === '/v1/exports') {
       return startExport(request);
     }
@@ -567,5 +667,6 @@ export function createSampleFetch({
 
 /** The transport the fixtures mode runs on. */
 export const sampleFetch = createSampleFetch({
+  checks: sampleChecks(45),
   identity: { organizations: [SAMPLE_ORGANIZATION, OTHER_SAMPLE_ORGANIZATION] },
 });
