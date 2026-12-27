@@ -6,7 +6,7 @@ from waxtrail.lambda_api import API, build
 
 
 def test_entrypoint_builds_every_route() -> None:
-    """The deployed build carries the root, health, ingest, verify and API key routes."""
+    """The deployed build carries the root, health, ingest, verify, export and API key routes."""
     paths = set(build().openapi()["paths"])
 
     assert paths == {
@@ -15,6 +15,8 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/events",
         "/v1/verify",
         "/v1/streams/{organization_id}/proof",
+        "/v1/exports",
+        "/v1/exports/{export_id}",
         "/v1/api-keys",
         "/v1/api-keys/{key_id}",
         "/v1/api-keys/{key_id}/rotate",

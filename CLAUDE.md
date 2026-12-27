@@ -125,11 +125,22 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `previous_root_hash`) to the checkpoint bucket with `If-None-Match`. A
   shredded tenant's leaves stay in as hashes alone. `prove`/`verify_proof` in
   `root_job.py` build and check inclusion proofs
+- **Exports**: `POST /v1/exports` stores a job as
+  `exports/<tenant>/<export_id>/status.json` in
+  `waxtrail-<env>-exports-<account>` and invokes `waxtrail-<env>-export`
+  (`waxtrail.export_job`, same zip, own role) asynchronously. The worker pages
+  the same query as `GET /v1/events` into one CSV or JSONL file beside it, up
+  to 400 MB. `GET /v1/exports/{export_id}` answers a 15-minute presigned URL.
+  The files are plaintext under SSE-S3 and expire after a day; a shredded
+  tenant gets 403
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
   (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory
   stand-in locally), `CHECKPOINT_BUCKET` (checkpoint and daily root functions only),
-  `ROOT_SIGNING_KEY_ID` (daily root function only)
+  `ROOT_SIGNING_KEY_ID` (daily root function only), `EXPORT_BUCKET` (API and
+  export functions), `EXPORT_FUNCTION_NAME` (API only), `EXPORT_RATE_LIMIT`
+  (default 20), `EXPORT_RATE_WINDOW_SECONDS` (default 3600),
+  `EXPORT_URL_SECONDS` (default 900)
 
 ## Deployment
 

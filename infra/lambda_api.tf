@@ -77,6 +77,37 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${aws_s3_bucket.checkpoints.arn}/roots/*"]
       },
+      {
+        Sid      = "ExportsList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.exports.arn]
+      },
+      {
+        Sid      = "ExportsRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.exports.arn}/exports/*"]
+      },
+      {
+        Sid      = "ExportsWriteStatus"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = ["${aws_s3_bucket.exports.arn}/exports/*/status.json"]
+      },
+      {
+        Sid       = "ExportsEncrypt"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = [module.tenant_foundation.pooled_key_arn]
+        Condition = local.export_object_key_condition
+      },
+      {
+        Sid      = "ExportsStart"
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = [module.export_lambda.function_arn]
+      },
     ]
   })
 }
@@ -104,6 +135,8 @@ module "api_lambda" {
     DYNAMODB_TABLE_PREFIX = local.prefix
     TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
     CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
+    EXPORT_BUCKET         = aws_s3_bucket.exports.id
+    EXPORT_FUNCTION_NAME  = module.export_lambda.function_name
   }
 
   api_role = {

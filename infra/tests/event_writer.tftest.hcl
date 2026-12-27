@@ -90,6 +90,25 @@ override_resource {
   }
 }
 
+override_module {
+  target          = module.export_lambda
+  override_during = plan
+  outputs = {
+    function_name = "waxtrail-staging-export"
+    function_arn  = "arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-export"
+    role_name     = "waxtrail-staging-export"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.exports
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-exports-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-exports-123456789012"
+  }
+}
+
 variables {
   environment               = "staging"
   aws_account_id            = "123456789012"
