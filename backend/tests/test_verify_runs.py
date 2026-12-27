@@ -15,7 +15,7 @@ from waxtrail.sealing import get_keyring
 from waxtrail.settings import reset_settings_cache
 
 from .tenants import TENANT_A, TENANT_B
-from .test_events_ingest import bearer, opened, stream_items
+from .test_events_ingest import bearer, make_event, opened, stream_items
 from .test_events_verify import READ, app_client, events, seed, use_verifier
 
 if TYPE_CHECKING:
@@ -211,6 +211,70 @@ def test_a_result_that_cannot_be_recorded_is_not_a_pass_yet(
     del app.dependency_overrides[event_store]
     assert advance(app_client, caller, run["run_id"]).json()["status"] == "passed"
     assert len(recorded(table)) == 1
+
+
+def test_a_retry_records_the_result_already_reached(
+    app_client: TestClient, table: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Events added after the last page change neither the stored result nor the recorded one."""
+    seed(app_client, 1)
+    caller = bearer(TENANT_A, READ)
+    app: Any = app_client.app
+    busy = event_store()
+    monkeypatch.setattr(busy, "append_batch", lambda *_args, **_kwargs: {0: BUSY})
+    app.dependency_overrides[event_store] = lambda: busy
+    assert advance(app_client, caller).status_code == 503
+    del app.dependency_overrides[event_store]
+    (run,) = listed(app_client, caller)["runs"]
+    item = next(iter(stream_items(table, TENANT_A)))
+    table.put_item(Item={**item, "action": "issue.forged"})
+
+    ended = advance(app_client, caller, run["run_id"]).json()
+
+    assert (ended["status"], ended["to_seq"]) == ("passed", 1)
+    (event,) = recorded(table)
+    assert (event["payload"]["result"], event["payload"]["to_seq"]) == ("passed", 1)
+
+
+def test_a_caller_cannot_forge_or_pre_claim_a_recorded_result(app_client: TestClient, table: Table) -> None:
+    """Ingest refuses Waxtrail's own stream and actions, so the real event of a run is always stored."""
+    seed(app_client, 2)
+    small_pages(app_client, 1)
+    caller = bearer(TENANT_A, READ)
+    run_id = advance(app_client, caller).json()["run_id"]
+    key = f"chain_verification.completed:{run_id}"
+    forged = [
+        make_event(idempotency_key=key, organization_id="waxtrail", action=COMPLETED_ACTION),
+        make_event(idempotency_key=key, organization_id="waxtrail", action="issue.created"),
+        make_event(idempotency_key=key, organization_id="ws_1", action=COMPLETED_ACTION),
+    ]
+
+    response = app_client.post("/v1/events", headers=bearer(TENANT_A), json={"events": forged})
+
+    assert response.status_code == 422
+    assert [[(error["loc"], error["code"]) for error in result["errors"]] for result in response.json()["results"]] == [
+        [(["organization_id"], "reserved"), (["action"], "reserved")],
+        [(["organization_id"], "reserved")],
+        [(["action"], "reserved")],
+    ]
+    assert recorded(table) == []
+    assert advance(app_client, caller, run_id).json()["status"] == "passed"
+    (event,) = recorded(table)
+    assert event["payload"]["run_id"] == run_id
+
+
+def test_a_run_cannot_be_moved_or_continued_elsewhere(app_client: TestClient) -> None:
+    """The caller cannot pick where a run resumes, nor continue it under another organization."""
+    seed(app_client, 2)
+    small_pages(app_client, 1)
+    caller = bearer(TENANT_A, READ)
+    run_id = advance(app_client, caller).json()["run_id"]
+
+    skipping = {"organization_id": "ws_1", "run_id": run_id, "from_seq": 2}
+    elsewhere = {"organization_id": "ws_2", "run_id": run_id}
+
+    assert app_client.post("/v1/verify-runs", headers=caller, json=skipping).status_code == 422
+    assert app_client.post("/v1/verify-runs", headers=caller, json=elsewhere).status_code == 404
 
 
 def test_two_requests_cannot_both_continue_a_run(app_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

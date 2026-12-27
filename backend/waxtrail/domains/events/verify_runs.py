@@ -6,7 +6,8 @@ how far it got and what it found. The row is written before the first page is re
 that dies or is abandoned stays `unfinished` and is never mistaken for a pass.
 
 A run that ends is appended to the tenant's own `waxtrail` stream before its row says so,
-like the API key events, so the evidence is itself chained, sealed and checkpointed.
+like the API key events, so the evidence is itself chained, sealed and checkpointed. The row
+settles the result before the append, so a retry records that result rather than a new one.
 """
 
 from __future__ import annotations
@@ -53,6 +54,9 @@ STREAM_SHRANK: Final = "the stream ends before an event this run already verifie
 type RunStatus = Literal["unfinished", "passed", "failed"]
 """How a run stands. `unfinished` covers one still going, one that died and one abandoned."""
 
+type RunResult = Literal["passed", "failed"]
+"""How a run ended."""
+
 
 class NothingToVerifyError(Exception):
     """The organization has no events, so there is no chain to check."""
@@ -86,6 +90,8 @@ class VerifyRun(BaseModel):
         head_seq: The stream's head when the last page was checked.
         checkpoint: The newest checkpoint compared against, if any.
         chain_break: Where the chain broke, if it did.
+        settled: The result of a run whose last page is done but whose audit event may not be
+            recorded yet, which keeps its status `unfinished`.
     """
 
     run_id: str
@@ -100,6 +106,7 @@ class VerifyRun(BaseModel):
     head_seq: int
     checkpoint: CheckpointMatch | None = None
     chain_break: ChainBreak | None = None
+    settled: RunResult | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,18 +144,19 @@ def _after(run: VerifyRun, page: Verification, now: datetime) -> VerifyRun:
         now: When it was verified.
 
     Returns:
-        The run after the page.
+        The run after the page, with its result settled when that was the last one.
     """
     chain_break = page.chain_break
     if chain_break is None and page.head.seq < run.to_seq:
         chain_break = ChainBreak(seq=page.head.seq + 1, reason=STREAM_SHRANK)
+    settled: RunResult | None = None
     if chain_break is not None:
-        status: RunStatus = "failed"
-    else:
-        status = "passed" if page.next_from_seq is None else "unfinished"
+        settled = "failed"
+    elif page.next_from_seq is None:
+        settled = "passed"
     return run.model_copy(
         update={
-            "status": status,
+            "settled": settled,
             "updated_at": now,
             "to_seq": page.to_seq if chain_break is None else min(page.to_seq, chain_break.seq - 1),
             "checked": run.checked + page.checked,
@@ -268,7 +276,9 @@ class VerifyRuns:
         run = None if item is None else VerifyRun.model_validate(item)
         if run is None or run.key_id != principal.key_id:
             raise RunNotFoundError
-        return run if run.status != "unfinished" else self._advance(principal.tenant_id, run)
+        if run.status != "unfinished":
+            return run
+        return self._advance(principal.tenant_id, run) if run.settled is None else self._end(principal.tenant_id, run)
 
     def page(self, tenant_id: str, organization_id: str, *, limit: int, cursor: str | None = None) -> RunPage:
         """List an organization's runs, newest first.
@@ -331,16 +341,37 @@ class VerifyRuns:
         """
         page = self._verifier.verify(tenant_id, run.organization_id, from_seq=run.to_seq + 1)
         advanced = _after(run, page, datetime.now(UTC))
-        if advanced.status != "unfinished":
-            self._record(tenant_id, advanced)
         try:
             self._repo.put(
                 self._item(tenant_id, advanced),
-                condition=Attr("status").eq("unfinished") & Attr("to_seq").eq(run.to_seq),
+                condition=Attr("status").eq("unfinished")
+                & Attr("to_seq").eq(run.to_seq)
+                & Attr("settled").not_exists(),
             )
         except ConditionFailed as error:
             raise RunMovedError from error
-        return advanced
+        return advanced if advanced.settled is None else self._end(tenant_id, advanced)
+
+    def _end(self, tenant_id: str, run: VerifyRun) -> VerifyRun:
+        """Record a settled run's result, then end the run with it.
+
+        Two requests ending one run append the same event, which is stored once, and write the
+        same row.
+
+        Args:
+            tenant_id: The tenant.
+            run: The settled run.
+
+        Returns:
+            The run as now stored.
+
+        Raises:
+            RunUnrecordedError: When it could not be recorded, which leaves it unfinished.
+        """
+        ended = run.model_copy(update={"status": run.settled, "settled": None})
+        self._record(tenant_id, ended)
+        self._repo.put(self._item(tenant_id, ended))
+        return ended
 
     def _record(self, tenant_id: str, run: VerifyRun) -> None:
         """Append an ended run to the tenant's own stream.
