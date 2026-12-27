@@ -48,6 +48,8 @@ export const ORGANIZATION_PAGE_SIZE = 500;
 
 /** Who an API key is, without any part of its secret. */
 export interface Identity {
+  /** The key's id, which is not a secret. */
+  key_id: string;
   /** The label the key was given, or an empty string. */
   name: string;
   /** What the key may do. */
@@ -170,7 +172,7 @@ function eventSelection(
 export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
   return {
     identify: async () => {
-      let key: Pick<Identity, 'name' | 'scopes'> = { name: '', scopes: [] };
+      let key: Omit<Identity, 'organizations'> = { key_id: '', name: '', scopes: [] };
       const organizations = await readAllPages<string>({
         reason: 'completeness-critical',
         fetchPage: async (cursor, { signal }) => {
@@ -179,7 +181,7 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
             signal,
             parse: IdentityPageSchema,
           });
-          key = { name: data.name, scopes: data.scopes };
+          key = { key_id: data.key_id, name: data.name, scopes: data.scopes };
           return { items: data.organizations, nextCursor: data.next_cursor };
         },
       });

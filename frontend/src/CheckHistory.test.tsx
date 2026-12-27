@@ -16,8 +16,11 @@ import {
 /** The key the sample API accepts. */
 const API_KEY = 'wax_read_only_test_key';
 
-/** Answers a request itself, or returns null for the sample API. */
-type Answer = (request: Request) => Response | null;
+/** Answers a request itself, or returns null for the sample API, which it may also ask first. */
+type Answer = (
+  request: Request,
+  askSample: () => Promise<Response>,
+) => Response | Promise<Response> | null;
 
 /**
  * Signs in on the events page.
@@ -32,7 +35,7 @@ function openEvents(api: SampleApiOptions = {}, answer: Answer = () => null): Re
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     requests.push(request.clone());
-    return answer(request) ?? sample(request);
+    return answer(request, () => sample(request)) ?? sample(request);
   };
   render(
     <MemoryRouter initialEntries={[eventsPath(SAMPLE_ORGANIZATION)]}>
@@ -237,10 +240,58 @@ describe('the check history', () => {
     const dialog = await openHistory();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record a check' }));
     await within(dialog).findByText(/^The result could not be recorded yet/);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue check' }));
+    fireEvent.click(
+      await within(dialog).findByRole('button', { name: /^Continue the check started/ }),
+    );
     await within(dialog).findByText(/It passed for events 1 to 1,200/);
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
     expect(requests.filter((request) => isCheckRequest(request, 'POST'))).toHaveLength(4);
+  });
+
+  it('continues a check whose first request started it but got no result', async () => {
+    let posts = 0;
+    const requests = openEvents({}, (request, askSample) => {
+      posts += isCheckRequest(request, 'POST') ? 1 : 0;
+      return isCheckRequest(request, 'POST') && posts === 1
+        ? askSample().then(() => Response.json({ detail: 'Busy.' }, { status: 503 }))
+        : null;
+    });
+    const dialog = await openHistory();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record a check' }));
+    const again = await within(dialog).findByRole('button', { name: /^Continue the check/ });
+    fireEvent.click(again);
+    expect(document.activeElement).toBe(within(dialog).getByRole('status'));
+    await within(dialog).findByText(/It passed for events 1 to 1,200/);
+    expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
+    const [first, second] = requests.filter((request) => isCheckRequest(request, 'POST'));
+    expect(await first?.json()).not.toHaveProperty('run_id');
+    expect(await second?.json()).toHaveProperty('run_id');
+  });
+
+  it('continues a check left unfinished in an earlier visit, with the key that started it', async () => {
+    const left = {
+      status: 'unfinished',
+      to_seq: 500,
+      checked: 500,
+      key_id: 'key_console',
+    } as const;
+    const requests = openEvents(lastCheck({ ...left, head_seq: 1200 }));
+    const dialog = await openHistory();
+    fireEvent.click(await within(dialog).findByRole('button', { name: /^Continue the check/ }));
+    await within(dialog).findByText(/It passed for events 1 to 1,200/);
+    const [first] = requests.filter((request) => isCheckRequest(request, 'POST'));
+    expect(await first?.json()).toEqual({
+      organization_id: SAMPLE_ORGANIZATION,
+      run_id: sampleChecks(1)[0]?.run_id,
+    });
+    expect(within(dialog).queryByRole('button', { name: /^Continue the check/ })).toBeNull();
+  });
+
+  it('offers no way to continue a check another key started', async () => {
+    openEvents(lastCheck({ status: 'unfinished', to_seq: 500, checked: 500 }));
+    const dialog = await openHistory();
+    await within(dialog).findByText(/It did not finish/);
+    expect(within(dialog).queryByRole('button', { name: /^Continue the check/ })).toBeNull();
   });
 
   it('does not blame an event when the check moved on elsewhere', async () => {
