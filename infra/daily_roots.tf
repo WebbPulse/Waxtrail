@@ -75,7 +75,7 @@ resource "aws_kms_alias" "root_signing" {
 
 module "daily_root_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-function"
-  version = "2.57.0"
+  version = "2.83.0"
 
   function_name = local.daily_root_function_name
   description   = "Anchors every Waxtrail stream's latest checkpoint in one signed daily Merkle root."
@@ -86,10 +86,7 @@ module "daily_root_lambda" {
   memory_size   = 512
   timeout       = 900
 
-  code = {
-    s3_bucket = local.lambda_artifact_bucket_name
-    s3_key    = var.bootstrap_artifact_s3_key
-  }
+  bootstrap_package = local.lambda_bootstrap_package
 
   environment_variables = {
     ENVIRONMENT           = var.environment
@@ -99,8 +96,6 @@ module "daily_root_lambda" {
     CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
     ROOT_SIGNING_KEY_ID   = aws_kms_key.root_signing.arn
   }
-
-  reserved_concurrent_executions = 1
 
   log_retention_days    = 7
   log_format            = "JSON"

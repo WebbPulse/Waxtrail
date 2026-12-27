@@ -17,10 +17,11 @@ uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
 ```
 
-`webbpulse` resolves from the CodeArtifact `codeartifact` uv index. Fetch the
-token inside the command that uses it, never in a separate `export` line, and
-never echo it:
-`UV_INDEX_CODEARTIFACT_USERNAME=aws UV_INDEX_CODEARTIFACT_PASSWORD="$(aws codeartifact get-authorization-token --profile WebbPulse-Artifacts/AgentToolkit --region us-west-2 --domain webbpulse --query authorizationToken --output text)" uv sync --locked`.
+`webbpulse` resolves from the CodeArtifact `codeartifact` uv index. uv
+authenticates through the `keyrings.codeartifact` keyring backend, so no token
+ever appears on a command line: `UV_INDEX_CODEARTIFACT_USERNAME=aws uv sync --frozen`.
+The username is required; without it CodeArtifact answers 401. Never run
+`aws codeartifact get-authorization-token` or `keyring get`.
 
 ### Infra (`infra/`)
 
@@ -43,7 +44,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   variable and output.
 - **Hash pinning.** `uv.lock` and `infra/.terraform.lock.hcl` are committed and
   installs are frozen. The Lambda zip is built from `uv export --frozen` into
-  `pip install --require-hashes` by WebbPulse-Artifacts `python-lambda-zip.yml`.
+  `pip install --require-hashes` by the org `.github` `python-lambda-zip.yml`.
   Images are pinned by `@sha256`, third-party actions by commit SHA, platform
   modules by exact version; org workflows stay on `@v3`. The shared
   `dependency-pins` job gates `all-checks-passed`.
@@ -53,15 +54,27 @@ Regenerate `.terraform.lock.hcl` after a provider change with
 - **Runtime**: one FastAPI app served by the zip function `waxtrail-<env>-api`
   through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
   Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
-  register in `waxtrail/wiring.py` (`webbpulse.composition`): `status` and
-  `events`
+  register in `waxtrail/wiring.py` (`webbpulse.composition`): `status`,
+  `events` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
-  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB). API
-  Gateway uses explicit route keys and no `$default`
+  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
+  `GET /v1/events` (Bearer API key with `events:read`, one organization,
+  filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
+  first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  tenant only, at most 500 events per call with `next_from_seq`; also
+  `python -m waxtrail.cli verify`), `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
+  `POST /v1/api-keys/{key_id}/rotate` (the shared
+  `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
+  the caller's own tenant only, each change appended to the tenant's
+  `waxtrail` stream before it is made). API Gateway uses explicit route keys
+  (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
+  `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
   `infra/dynamodb.tf`. `waxtrail-<env>-main` is the single table (string
-  `PK`/`SK`, TTL `expires_at`, sparse GSI `by_correlation`): event
+  `PK`/`SK`, TTL `expires_at`, sparse GSIs `by_correlation` and the query
+  indexes `by_organization`, `by_actor`, `by_action`, `by_target` sorted by
+  `event_time`, all in `local.main_table_global_secondary_indexes`): event
   `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
   idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
   mark `D#<tenant>#<org>`/`D`.

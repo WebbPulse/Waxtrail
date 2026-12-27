@@ -67,17 +67,27 @@ class BrokenChainError(ValueError):
 
     Attributes:
         seq: The sequence of the first event that does not link.
+        reason: What is wrong with it.
+        expected_hash: The hash the event should carry, when a hash is what disagrees.
+        actual_hash: The hash the event does carry, when a hash is what disagrees.
     """
 
-    def __init__(self, seq: int, reason: str) -> None:
+    def __init__(
+        self, seq: int, reason: str, *, expected_hash: str | None = None, actual_hash: str | None = None
+    ) -> None:
         """Record where the chain breaks.
 
         Args:
             seq: The sequence of the first event that does not link.
             reason: What is wrong with it.
+            expected_hash: The hash the event should carry, when a hash is what disagrees.
+            actual_hash: The hash the event does carry, when a hash is what disagrees.
         """
         super().__init__(f"chain broken at seq {seq}: {reason}")
         self.seq = seq
+        self.reason = reason
+        self.expected_hash = expected_hash
+        self.actual_hash = actual_hash
 
 
 def canonical(record: Mapping[str, JsonValue]) -> bytes:
@@ -154,13 +164,30 @@ def verify(
             raise BrokenChainError(-1, "record has no integer seq")
         if seq != expected_seq:
             raise BrokenChainError(seq, f"expected seq {expected_seq}")
-        if record.get("prev_hash") != expected_prev:
-            raise BrokenChainError(seq, "prev_hash is not the previous hash")
+        stored_prev = record.get("prev_hash")
+        if stored_prev != expected_prev:
+            raise BrokenChainError(
+                seq,
+                "prev_hash is not the previous hash",
+                expected_hash=expected_prev,
+                actual_hash=stored_prev if isinstance(stored_prev, str) else None,
+            )
         computed = link(expected_prev, record)
-        if record.get("hash") != computed:
-            raise BrokenChainError(seq, "hash does not match the record")
+        stored_hash = record.get("hash")
+        if stored_hash != computed:
+            raise BrokenChainError(
+                seq,
+                "hash does not match the record",
+                expected_hash=computed,
+                actual_hash=stored_hash if isinstance(stored_hash, str) else None,
+            )
         expected_prev = computed
         expected_seq = seq + 1
     if expected_head is not None and (expected_head.seq, expected_head.hash) != (expected_seq - 1, expected_prev):
-        raise BrokenChainError(expected_seq - 1, f"chain does not end at the expected head seq {expected_head.seq}")
+        raise BrokenChainError(
+            expected_seq - 1,
+            f"chain does not end at the expected head seq {expected_head.seq}",
+            expected_hash=expected_head.hash,
+            actual_hash=expected_prev,
+        )
     return expected_prev

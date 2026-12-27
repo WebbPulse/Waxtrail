@@ -107,16 +107,15 @@ def _field(block: str, name: str) -> str | None:
     return None if match is None else match.group(1)
 
 
-def _indexes(table: str) -> list[TerraformIndex]:
-    """Read every index of a table block.
+def _indexes(listing: str) -> list[TerraformIndex]:
+    """Read every index of a `global_secondary_indexes` list.
 
     Args:
-        table: The table block's source.
+        listing: The list's source, brackets included.
 
     Returns:
         The indexes in the order they are written.
     """
-    listing = _block(table, "global_secondary_indexes", "[", "]")
     indexes: list[TerraformIndex] = []
     position = listing.find("{")
     while position != -1:
@@ -144,6 +143,23 @@ def main_table() -> str:
     return _block(DYNAMODB_TF.read_text(), MAIN_TABLE.logical_name, "{", "}")
 
 
+@pytest.fixture(scope="module")
+def main_table_indexes() -> str:
+    """Read the `main_table_global_secondary_indexes` local out of `infra/dynamodb.tf`.
+
+    Returns:
+        The list's source, brackets included.
+    """
+    return _block(DYNAMODB_TF.read_text(), "main_table_global_secondary_indexes", "[", "]")
+
+
+def test_the_main_table_reads_its_indexes_from_the_local(main_table: str) -> None:
+    """The `main` table takes its indexes from the local `terraform test` asserts."""
+    assert re.search(
+        r"(?m)^\s*global_secondary_indexes\s*=\s*local\.main_table_global_secondary_indexes\s*$", main_table
+    )
+
+
 def test_every_key_attribute_is_declared_with_its_type(main_table: str) -> None:
     """Terraform declares exactly the table and index key attributes the spec uses, with the same types."""
     declared = set(re.findall(r'\{\s*name\s*=\s*"([^"]+)"\s*,\s*type\s*=\s*"([SNB])"\s*\}', main_table))
@@ -154,7 +170,7 @@ def test_every_key_attribute_is_declared_with_its_type(main_table: str) -> None:
     assert declared == {(key.name, key.type) for key in keys}
 
 
-def test_every_index_matches_the_spec(main_table: str) -> None:
+def test_every_index_matches_the_spec(main_table_indexes: str) -> None:
     """Each index has the spec's name, keys and projection, and Terraform has no extra index."""
     expected = [
         TerraformIndex(
@@ -167,7 +183,9 @@ def test_every_index_matches_the_spec(main_table: str) -> None:
         for index in MAIN_TABLE.gsis
     ]
 
-    assert sorted(_indexes(main_table), key=lambda index: index.name) == sorted(expected, key=lambda index: index.name)
+    assert sorted(_indexes(main_table_indexes), key=lambda index: index.name) == sorted(
+        expected, key=lambda index: index.name
+    )
 
 
 def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:

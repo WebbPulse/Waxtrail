@@ -1,4 +1,6 @@
 locals {
+  github_actions_gate_statements = flatten(module.staging_access_gate[*].ci_reader_policy_statements)
+
   github_actions_e2e_statements = [
     {
       sid       = "E2EReadGatewayRoutes"
@@ -80,16 +82,17 @@ locals {
   ]
 }
 
+locals {
+  github_actions_deploy_subjects = ["${local.github_repository_subject}:environment:${var.environment}"]
+}
+
 module "github_actions_role" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/github-actions-role"
-  version = "2.57.0"
+  version = "2.83.0"
 
   role_name = "${local.prefix}-github-actions-deploy"
 
-  subjects = [
-    "${local.github_repository_subject}:environment:staging",
-    "${local.github_repository_subject}:environment:production",
-  ]
+  subjects = local.github_actions_deploy_subjects
 
   policy_statements = concat([
     {
@@ -97,12 +100,12 @@ module "github_actions_role" {
       actions   = ["lambda:InvokeFunction"]
       resources = [module.api_lambda.alias_arn]
     },
-  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_lambda_artifact_statements)
+  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_lambda_artifact_statements)
 }
 
 module "github_actions_ci_role" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/github-actions-role"
-  version = "2.57.0"
+  version = "2.83.0"
 
   role_name        = "${local.prefix}-github-actions-ci"
   role_description = "Read-only CodeArtifact access for pull request CI in WebbPulse/Waxtrail. Deploy permissions live on the separate github-actions-deploy role."

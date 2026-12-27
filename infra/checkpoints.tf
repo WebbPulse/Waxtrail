@@ -183,7 +183,7 @@ resource "aws_s3_bucket_policy" "checkpoints" {
 
 module "checkpoint_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-function"
-  version = "2.57.0"
+  version = "2.83.0"
 
   function_name = local.checkpoint_function_name
   description   = "Anchors every moved Waxtrail stream head in the Object Lock checkpoint bucket."
@@ -194,10 +194,7 @@ module "checkpoint_lambda" {
   memory_size   = 512
   timeout       = 300
 
-  code = {
-    s3_bucket = local.lambda_artifact_bucket_name
-    s3_key    = var.bootstrap_artifact_s3_key
-  }
+  bootstrap_package = local.lambda_bootstrap_package
 
   environment_variables = {
     ENVIRONMENT           = var.environment
@@ -206,8 +203,6 @@ module "checkpoint_lambda" {
     TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
     CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
   }
-
-  reserved_concurrent_executions = 1
 
   log_retention_days    = 7
   log_format            = "JSON"

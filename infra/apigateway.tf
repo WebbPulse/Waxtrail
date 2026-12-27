@@ -1,6 +1,22 @@
+locals {
+  api_routes = [
+    "GET /health",
+    "GET /",
+    "POST /v1/events",
+    "GET /v1/events",
+    "GET /v1/verify",
+    "POST /v1/api-keys",
+    "GET /v1/api-keys",
+    "DELETE /v1/api-keys/{key_id}",
+    "POST /v1/api-keys/{key_id}/rotate",
+  ]
+
+  staging_gate_exempt_routes = ["POST /v1/events"]
+}
+
 module "api" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/http-api"
-  version = "2.57.0"
+  version = "2.83.0"
 
   name = "${local.prefix}-api"
 
@@ -11,10 +27,13 @@ module "api" {
   default_integration = null
 
   routes = {
-    "GET /health"     = { integration = "api" }
-    "GET /"           = { integration = "api" }
-    "POST /v1/events" = { integration = "api" }
+    for route_key in local.api_routes : route_key => {
+      integration        = "api"
+      authorization_type = contains(local.staging_gate_exempt_routes, route_key) ? "NONE" : null
+    }
   }
+
+  authorizer_id = local.staging_gate_enabled ? module.staging_access_gate[0].http_api_authorizer_id : null
 
   throttling_burst_limit = 200
   throttling_rate_limit  = 100

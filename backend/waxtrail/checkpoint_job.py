@@ -231,7 +231,8 @@ class Checkpointer:
         shredded = 0
         for shard in range(DIRTY_SHARDS):
             handled = 0
-            for key in self._events.iter_query(Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY):
+            dirty = self._events.query_pages(Key(DIRTY_SHARD).eq(str(shard)), index_name=DIRTY)
+            for key in self._events.iter_all(dirty, reason="bulk-edit"):
                 if handled >= MAX_HEADS_PER_SHARD:
                     break
                 mark = str(key["PK"])

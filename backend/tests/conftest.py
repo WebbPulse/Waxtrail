@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from mypy_boto3_dynamodb.service_resource import DynamoDBServiceResource, Table
 
-pytest_plugins = ["webbpulse.testing"]
+pytest_plugins = ["webbpulse.testing", "webbpulse.e2e.isolation"]
 
 TEST_ENVIRONMENT = {
     "TESTING": "1",

@@ -1,0 +1,125 @@
+"""`GET /v1/events`: list one organization's events by actor, action, target and time, newest first."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import AwareDatetime, BaseModel, JsonValue
+from starlette.concurrency import run_in_threadpool
+
+from waxtrail.db import repository
+from waxtrail.domains.events.auth import Principal, require_read
+from waxtrail.domains.events.query import (
+    DEFAULT_LIMIT,
+    MAX_LIMIT,
+    EventFilter,
+    EventQuery,
+    InvalidCursorError,
+    UnreadableEventError,
+)
+from waxtrail.keyring import TenantShreddedError, get_keyring
+from waxtrail.settings import get_settings
+
+if TYPE_CHECKING:
+    from waxtrail.domains.events.query import EventPage
+
+TENANT_SHREDDED_QUERY = "This tenant's data was shredded, so its events can no longer be read."
+"""The 403 detail for listing a shredded tenant's events."""
+
+INVALID_CURSOR = "The cursor does not continue this listing; start again without it."
+"""The 400 detail for a cursor that does not open for the listing it was sent with."""
+
+UNREADABLE_EVENT = "An event failed its integrity check; run GET /v1/verify on this organization."
+"""The 409 detail for an event that does not open or whose index attributes were changed."""
+
+router = APIRouter(prefix="/v1", tags=["events"])
+
+
+class EventListResponse(BaseModel):
+    """One page of events, newest first."""
+
+    events: list[dict[str, JsonValue]]
+    next_cursor: str | None = None
+
+
+def event_query() -> EventQuery:
+    """Return the event query, a dependency tests can override.
+
+    Returns:
+        A query over the event table.
+    """
+    return EventQuery(repository(get_settings()), get_keyring())
+
+
+@router.get(
+    "/events",
+    response_model_exclude_none=True,
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"description": "The cursor does not continue this listing."},
+        status.HTTP_403_FORBIDDEN: {"description": "The key lacks events:read, or the tenant was shredded."},
+        status.HTTP_409_CONFLICT: {"description": "A listed event failed its integrity check."},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "A filter is malformed or the time range is empty."},
+    },
+)
+async def list_events(  # noqa: PLR0913
+    *,
+    principal: Annotated[Principal, Depends(require_read)],
+    query: Annotated[EventQuery, Depends(event_query)],
+    organization_id: Annotated[str, Query(min_length=1, max_length=128, pattern=r"^[^#]+$")],
+    actor: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
+    action: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    target_type: Annotated[str | None, Query(min_length=1, max_length=128, pattern=r"^[^#]+$")] = None,
+    target_id: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
+    occurred_from: Annotated[AwareDatetime | None, Query(alias="from")] = None,
+    occurred_before: Annotated[AwareDatetime | None, Query(alias="to")] = None,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> EventListResponse:
+    """List one organization's events, newest first, narrowed by any of the filters.
+
+    Args:
+        principal: The caller, holding `events:read`; its tenant is the only one read.
+        query: The event query.
+        organization_id: The organization whose events are listed.
+        actor: Only events by this actor id.
+        action: Only events of this action.
+        target_type: Only events on targets of this type.
+        target_id: Only events on this target id; needs `target_type`.
+        occurred_from: Only events that occurred at or after this time.
+        occurred_before: Only events that occurred before this time.
+        cursor: The `next_cursor` of the previous page of this listing.
+        limit: The most events on the page.
+
+    Returns:
+        The page, with `next_cursor` when more events may follow.
+
+    Raises:
+        HTTPException: 422 for `target_id` without `target_type` or an empty time range, 400
+            for a cursor from another listing, 403 for a shredded tenant, 409 for an event that
+            fails its integrity check.
+    """
+    if target_id is not None and target_type is None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="target_id needs target_type.")
+    if occurred_from is not None and occurred_before is not None and occurred_before <= occurred_from:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="to must be after from.")
+    filters = EventFilter(
+        organization_id=organization_id,
+        actor_id=actor,
+        action=action,
+        target_type=target_type,
+        target_id=target_id,
+        occurred_from=occurred_from,
+        occurred_before=occurred_before,
+    )
+    try:
+        page: EventPage = await run_in_threadpool(
+            query.list_events, principal.tenant_id, filters, limit=limit, cursor=cursor
+        )
+    except InvalidCursorError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_CURSOR) from error
+    except TenantShreddedError as error:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SHREDDED_QUERY) from error
+    except UnreadableEventError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_EVENT) from error
+    return EventListResponse(events=page.events, next_cursor=page.cursor)

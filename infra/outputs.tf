@@ -62,3 +62,58 @@ output "root_signing_key_arn" {
   description = "Asymmetric KMS key that signs each daily Merkle root; its public key verifies root.json"
   value       = aws_kms_key.root_signing.arn
 }
+
+output "stripe_price_lookup_keys" {
+  description = "Lookup keys of Waxtrail's Stripe prices, by price key, that the billing code resolves with find_price_id. Empty when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].price_lookup_keys, {})
+}
+
+output "stripe_meter_event_names" {
+  description = "Event names the billing code sends Stripe meter events under, by meter key. Empty when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].meter_event_names, {})
+}
+
+output "stripe_portal_configuration_id" {
+  description = "Customer portal configuration to pass when creating portal sessions. Null when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].portal_configuration_id, null)
+}
+
+output "stripe_webhook_secret_parameter_name" {
+  description = "SSM SecureString holding the Stripe webhook signing secret the webhook handler verifies with. Null when stripe_enabled is false."
+  value       = try(module.stripe_billing[0].webhook_secret_parameter_name, null)
+}
+
+output "apex_zone_id" {
+  description = "Hosted zone id of the apex domain, null outside production"
+  value       = one(aws_route53_zone.apex[*].zone_id)
+}
+
+output "apex_zone_name_servers" {
+  description = "Name servers of the apex hosted zone, null outside production"
+  value       = one(aws_route53_zone.apex[*].name_servers)
+}
+
+output "staging_zone_id" {
+  description = "Hosted zone id of staging.<domain_name>, null outside staging and until WebbPulse-Platform delivers the delegation writer"
+  value       = module.staging_dns.zone_id
+}
+
+output "staging_zone_name_servers" {
+  description = "Name servers of the staging.<domain_name> zone, the values of its NS delegation in the parent; null whenever staging_zone_id is"
+  value       = module.staging_dns.name_servers
+}
+
+output "staging_access_gate_header_name" {
+  description = "Header a direct caller of the staging API sends the origin verification value in, x-origin-verify; null when the gate is off"
+  value       = one(module.staging_access_gate[*].origin_verify_header_name)
+}
+
+output "staging_access_gate_ssm_parameter_name" {
+  description = "SSM SecureString holding the staging gate's origin verification value, the value of the e2e gate-ssm-parameter input; null when the gate is off"
+  value       = one(module.staging_access_gate[*].origin_verify_ssm_parameter_name)
+}
+
+output "staging_access_gate_user_pool_id" {
+  description = "Cognito user pool of the staging access gate's allowed users; null when the gate is off"
+  value       = one(module.staging_access_gate[*].user_pool_id)
+}

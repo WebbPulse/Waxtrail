@@ -37,9 +37,14 @@ locals {
         Effect = "Allow"
         Action = [
           "dynamodb:GetItem",
+          "dynamodb:PutItem",
           "dynamodb:UpdateItem",
+          "dynamodb:Query",
         ]
-        Resource = [module.dynamodb.table_arns["api-keys"]]
+        Resource = [
+          module.dynamodb.table_arns["api-keys"],
+          "${module.dynamodb.table_arns["api-keys"]}/index/*",
+        ]
       },
       {
         Sid    = "RateLimitsTable"
@@ -51,17 +56,33 @@ locals {
         ]
         Resource = [module.dynamodb.table_arns["rate-limits"]]
       },
+      {
+        Sid      = "CheckpointsList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.checkpoints.arn]
+        Condition = {
+          StringLike = { "s3:prefix" = ["checkpoints/*"] }
+        }
+      },
+      {
+        Sid      = "CheckpointsRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.checkpoints.arn}/checkpoints/*"]
+      },
     ]
   })
 }
 
 module "api_lambda" {
   source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/lambda-api"
-  version = "2.57.0"
+  version = "2.83.0"
 
   name = local.prefix
 
-  code_delivery = "ci"
+  code_delivery     = "ci"
+  bootstrap_package = local.lambda_bootstrap_package
 
   artifact = {
     s3_bucket = local.lambda_artifact_bucket_name
@@ -76,6 +97,7 @@ module "api_lambda" {
     SERVICE_NAME          = "waxtrail-api"
     DYNAMODB_TABLE_PREFIX = local.prefix
     TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
+    CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
   }
 
   api_role = {

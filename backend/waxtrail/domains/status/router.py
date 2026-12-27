@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
+from webbpulse.http import deployed_commit
+from webbpulse.isolation_markers import isolation_public
 
 from waxtrail.db import repository
 from waxtrail.settings import get_settings
@@ -25,11 +28,22 @@ class RootResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Liveness plus the state of the DynamoDB table."""
+    """Liveness, the state of the DynamoDB table and the deployed git commit."""
 
     status: Literal["healthy"]
     database: DatabaseStatus
     version: str
+    commit: str | None
+
+
+@cache
+def running_commit() -> str | None:
+    """Read the deployed git commit once per process, since it cannot change while one runs.
+
+    Returns:
+        The 40 character commit sha, or None when the build carries none.
+    """
+    return deployed_commit()
 
 
 def database_status() -> DatabaseStatus:
@@ -45,7 +59,7 @@ def database_status() -> DatabaseStatus:
     return "healthy" if table_status == "ACTIVE" else "unavailable"
 
 
-@router.get("/")
+@router.get("/", openapi_extra=isolation_public())
 async def root() -> RootResponse:
     """Return the service name and version, for a quick reachability check.
 
@@ -55,17 +69,21 @@ async def root() -> RootResponse:
     return RootResponse(service="waxtrail", version=VERSION)
 
 
-@router.get("/health", responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}})
+@router.get(
+    "/health",
+    responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": HealthResponse}},
+    openapi_extra=isolation_public(),
+)
 def health(response: Response) -> HealthResponse:
-    """Report liveness and the table's state, answering 503 when the table is unreachable.
+    """Report liveness, the table's state and the deployed commit, answering 503 when the table is unreachable.
 
     Args:
         response: The outgoing response, whose status code drops to 503 on failure.
 
     Returns:
-        The liveness and database status.
+        The liveness, database status, version and deployed commit.
     """
     database = database_status()
     if database != "healthy":
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HealthResponse(status="healthy", database=database, version=VERSION)
+    return HealthResponse(status="healthy", database=database, version=VERSION, commit=running_commit())

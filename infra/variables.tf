@@ -52,10 +52,53 @@ variable "bootstrap_artifact_s3_key" {
   }
 }
 
-variable "domain_name" { # tflint-ignore: terraform_unused_declarations
-  description = "Registered apex domain. Production will own its hosted zone and staging will serve staging.<domain_name> from a delegated child zone; no DNS is managed yet."
+variable "domain_name" {
+  description = "Registered apex domain. Production owns its hosted zone, the one the Route 53 registrar created; staging serves staging.<domain_name> from a child zone delegated out of it."
   type        = string
-  default     = "waxtrail.com"
+  default     = "waxtrail.dev"
+}
+
+variable "parent_route53_zone_id" {
+  description = "Hosted zone id of <domain_name> in the production account. Staging writes the NS delegation for staging.<domain_name> into it. Pushed to the staging workspace by WebbPulse-Platform with its waxtrail-staging DNS writer; while null, staging creates no zone."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = (var.parent_route53_zone_id == null) == (var.route53_write_role_arn == null)
+    error_message = "parent_route53_zone_id and route53_write_role_arn must be set together: the NS delegation is written into the parent zone through that role. WebbPulse-Platform pushes both to the staging workspace."
+  }
+}
+
+variable "route53_write_role_arn" {
+  description = "IAM role in the production account assumed to write the NS delegation record into parent_route53_zone_id. Pushed to the staging workspace by WebbPulse-Platform; null means no cross-account provider is configured."
+  type        = string
+  default     = null
+  nullable    = true
+}
+
+variable "route53_read_role_arn" {
+  description = "Read-only counterpart of route53_write_role_arn, assumed instead of it during plans on the WebbPulse control plane. Pushed by WebbPulse-Platform next to the writer; null when the writer is null."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.route53_write_role_arn == null || var.route53_read_role_arn != null
+    error_message = "route53_read_role_arn must be set whenever route53_write_role_arn is: plans on the WebbPulse control plane assume the reader. WebbPulse-Platform pushes both to the workspace."
+  }
+}
+
+variable "webbpulse_run_phase" {
+  description = "Run phase the WebbPulse control plane exports as TF_VAR_webbpulse_run_phase: plan or apply. Plans assume route53_read_role_arn and applies route53_write_role_arn. Ephemeral so a saved plan never carries plan into its apply, and defaulted to apply so a run that never sets it keeps the writer."
+  type        = string
+  default     = "apply"
+  ephemeral   = true
+
+  validation {
+    condition     = contains(["plan", "apply"], var.webbpulse_run_phase)
+    error_message = "webbpulse_run_phase must be plan or apply."
+  }
 }
 
 variable "checkpoint_retention_days" {
@@ -76,5 +119,62 @@ variable "checkpoint_interval_minutes" {
   validation {
     condition     = var.checkpoint_interval_minutes >= 1 && var.checkpoint_interval_minutes <= 1440 && floor(var.checkpoint_interval_minutes) == var.checkpoint_interval_minutes
     error_message = "checkpoint_interval_minutes must be a whole number of minutes from 1 to 1440."
+  }
+}
+
+variable "stripe_enabled" {
+  description = "Whether this environment declares its Stripe products, prices, meters, webhook endpoint and portal configuration in Waxtrail's Stripe account. False creates no Stripe object. Production stays false until the account is activated (OWN-6) and the staging billing flow passes (AUDIT-16), so no live-mode object exists before then."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.stripe_enabled || var.stripe_api_key != null
+    error_message = "stripe_enabled is true but stripe_api_key is not set. Set the workspace's sensitive stripe_api_key variable to Waxtrail's Terraform restricted key for this environment, or set stripe_enabled to false."
+  }
+}
+
+variable "stripe_account_id" {
+  description = "Waxtrail's own Stripe account in the WebbPulse organization. The provider's key decides which account Terraform writes to; this id labels every Stripe object's metadata."
+  type        = string
+  default     = "acct_1UkxnvIxSv1imxel"
+
+  validation {
+    condition     = can(regex("^acct_[A-Za-z0-9]{8,32}$", var.stripe_account_id))
+    error_message = "stripe_account_id must be a Stripe account id such as acct_1UkxnvIxSv1imxel."
+  }
+}
+
+variable "stripe_api_key" {
+  description = "Waxtrail's Terraform restricted Stripe key for this environment: a test-mode rk_test_ key on staging, a live-mode rk_live_ key on production. Set only as the workspace's sensitive stripe_api_key variable, moved from the Waxtrail 1Password vault through stdin. Null when stripe_enabled is false."
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+
+  validation {
+    condition     = var.stripe_api_key == null || can(regex("^rk_(test|live)_[A-Za-z0-9]+$", var.stripe_api_key))
+    error_message = "stripe_api_key must be a Stripe restricted key, rk_test_ or rk_live_, never a standard secret key."
+  }
+
+  validation {
+    condition     = var.stripe_api_key == null || startswith(var.stripe_api_key, var.environment == "production" ? "rk_live_" : "rk_test_")
+    error_message = "stripe_api_key is in the wrong mode: staging takes a test-mode rk_test_ key and production a live-mode rk_live_ key."
+  }
+}
+
+variable "staging_access_gate" {
+  description = "Put the staging HTTP API behind the shared staging access gate, whose REQUEST authorizer admits only callers presenting the x-origin-verify value it keeps in SSM (or the gate's signed session cookies). Tenant API keys are still checked by the application behind it. WebbPulse-Platform sets this on the staging workspace only; production never receives it and every gate resource is skipped there."
+  type        = bool
+  default     = false
+}
+
+variable "staging_access_users" {
+  description = "Email addresses allowed through the staging access gate; each becomes a Cognito user of the gate's user pool. WebbPulse-Platform sets this on the staging workspace only; production never receives it."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !var.staging_access_gate || length(var.staging_access_users) > 0
+    error_message = "staging_access_users must list at least one email when staging_access_gate is true. An empty list is a gate nobody can open."
   }
 }

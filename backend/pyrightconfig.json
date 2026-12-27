@@ -1,8 +1,7 @@
 {
+  "extends": "../.webbpulse/pyrightconfig.json",
   "include": ["waxtrail", "tests", "e2e", "scripts"],
   "venvPath": ".",
   "venv": ".venv",
-  "exclude": ["**/__pycache__", "**/.venv"],
-  "pythonVersion": "3.13",
-  "typeCheckingMode": "standard"
+  "exclude": ["**/__pycache__", "**/.venv"]
 }
