@@ -19,9 +19,7 @@ shard's budget. Each run logs its counts as CloudWatch embedded metrics.
 
 from __future__ import annotations
 
-import json
 import logging
-import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
@@ -32,6 +30,7 @@ import rfc8785
 from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 from webbpulse.dynamodb import ConditionFailed
+from webbpulse.metrics import emit
 from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import DIRTY, DIRTY_SHARD, DIRTY_SHARDS, repository
@@ -322,26 +321,12 @@ def emit_metrics(run: CheckpointRun, environment: str, *, stream: TextIO | None 
         stream: Where to write the line; standard output, which Lambda ships to its log group, by default.
     """
     values = {FAILED_METRIC: run.failed, MOVED_METRIC: run.moved}
-    emitted = {name: value for name, value in values.items() if value > 0}
-    if not emitted:
-        return
-    line = {
-        "_aws": {
-            "Timestamp": int(datetime.now(UTC).timestamp() * 1000),
-            "CloudWatchMetrics": [
-                {
-                    "Namespace": METRIC_NAMESPACE,
-                    "Dimensions": [["Environment"]],
-                    "Metrics": [{"Name": name, "Unit": "Count"} for name in emitted],
-                }
-            ],
-        },
-        "Environment": environment,
-        **emitted,
-    }
-    target = sys.stdout if stream is None else stream
-    target.write(json.dumps(line) + "\n")
-    target.flush()
+    emit(
+        namespace=METRIC_NAMESPACE,
+        metrics={name: value for name, value in values.items() if value > 0},
+        dimensions={"Environment": environment},
+        stream=stream,
+    )
 
 
 def handler(event: Mapping[str, object], context: object) -> dict[str, int]:
