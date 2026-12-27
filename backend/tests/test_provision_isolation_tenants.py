@@ -91,6 +91,23 @@ def test_a_provisioned_tenant_can_read_its_own_seed_event(client: TestClient, st
     assert set(store.list_for_tenant(credential["tenant_id"])[0].scopes) == set(ADMIN_SCOPES)
 
 
+def test_each_tenant_seeds_facets_of_its_own(client: TestClient, store: DynamoApiKeyStore) -> None:
+    """No two tenants share a seeded action or target type, so one showing up elsewhere is a leak."""
+    parameters = MemoryParameters()
+    seeded: list[set[str]] = []
+    for name in (NAME, f"{NAME}-other"):
+        provision(name, parameters, store, cast("httpx.Client", client))
+        facets = client.get(
+            "/v1/facets",
+            params={"organization_id": ORGANIZATION_ID},
+            headers={"Authorization": f"Bearer {json.loads(parameters.values[name])['api_key']}"},
+        ).json()
+        seeded.append({*facets["actions"], *facets["target_types"]})
+
+    assert [len(values) for values in seeded] == [2, 2]
+    assert seeded[0].isdisjoint(seeded[1])
+
+
 def test_an_already_provisioned_tenant_is_left_alone(client: TestClient, store: DynamoApiKeyStore) -> None:
     """A rerun mints nothing and keeps the stored credential."""
     parameters = MemoryParameters()
