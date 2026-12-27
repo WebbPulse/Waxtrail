@@ -540,13 +540,12 @@ def test_revocation_looks_again_for_keys_its_first_look_missed(
     child_id, child = leak(client, leaked)
     trust(client, child)
     listed = DynamoApiKeyStore.list_for_tenant
-    looks: list[int] = []
 
     def lagging(store: DynamoApiKeyStore, tenant_id: str) -> list[ApiKeyRecord]:
-        """Leave the child out of the first listing."""
-        looks.append(1)
+        """Leave the child out of every listing made before the leaked key is revoked."""
         records = listed(store, tenant_id)
-        return [record for record in records if len(looks) > 1 or record.revoke_handle != child_id]
+        caught_up = any(record.revoke_handle == key_id and record.is_revoked for record in records)
+        return [record for record in records if caught_up or record.revoke_handle != child_id]
 
     monkeypatch.setattr(DynamoApiKeyStore, "list_for_tenant", lagging)
 
