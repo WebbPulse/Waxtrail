@@ -88,6 +88,17 @@ def test_the_key_reads_the_tenants_events_and_can_do_nothing_else(client: TestCl
     assert client.get("/v1/me", headers=headers).status_code == 401
 
 
+def test_the_key_is_hidden_from_the_public_log_before_it_is_used(
+    client: TestClient, store: DynamoApiKeyStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner is told to mask the key, and nothing else, before a case can use it."""
+    masked: list[str] = []
+    monkeypatch.setattr("e2e.reader_key.mask_in_runner_log", masked.append)
+
+    with temporary_reader(sign_in(client, store, *ADMIN_SCOPES)) as key:
+        assert masked == [key.get_secret_value()]
+
+
 def test_the_key_expires_within_the_hour_if_it_is_never_revoked(client: TestClient, store: DynamoApiKeyStore) -> None:
     """A run cancelled before its teardown leaves a key that soon stops working."""
     before = datetime.now(UTC)

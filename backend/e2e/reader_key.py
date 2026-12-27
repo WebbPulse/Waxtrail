@@ -15,6 +15,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Final
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, SecretStr
+from webbpulse.e2e.masking import mask_in_runner_log
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -53,7 +54,7 @@ class CreatedKey(BaseModel):
 
 
 def create_reader(client: E2EClient) -> CreatedKey:
-    """Create a key that can only read events and soon expires.
+    """Create a key that can only read events and soon expires, and hide it from the run's public log.
 
     Args:
         client: Sends requests with a key of the tenant that may manage keys.
@@ -75,7 +76,9 @@ def create_reader(client: E2EClient) -> CreatedKey:
     if response.status_code != HTTPStatus.CREATED:
         message = f"The browser cases' key was not created: the API answered {response.status_code}"
         raise RuntimeError(message)
-    return CreatedKey.model_validate_json(response.content)
+    created = CreatedKey.model_validate_json(response.content)
+    mask_in_runner_log(created.secret.get_secret_value())
+    return created
 
 
 def revoke_reader(client: E2EClient, key_id: str) -> None:
