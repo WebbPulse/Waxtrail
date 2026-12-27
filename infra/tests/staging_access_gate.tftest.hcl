@@ -110,6 +110,11 @@ run "staging_with_the_gate_on_creates_one_gate_on_the_staging_domain" {
   }
 
   assert {
+    condition     = one([for statement in local.github_actions_gate_statements : length(statement.resources) if statement.sid == "ReadGateParameters"]) == 1
+    error_message = "The deploy role must read the x-origin-verify value alone: the suite never signs gate cookies, so it must not reach the signing key."
+  }
+
+  assert {
     condition     = output.staging_access_gate_header_name == "x-origin-verify"
     error_message = "Direct API callers must pass the gate with the x-origin-verify header."
   }
