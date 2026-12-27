@@ -23,3 +23,7 @@ infra/.terraform/
 
 .claude/
 .playwright-mcp/
+
+node_modules/
+frontend/dist/
+*.tsbuildinfo

@@ -1,0 +1,10 @@
+:root,
+[data-theme] {
+  --wt-font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --wt-weight-medium: 500;
+  --wt-weight-strong: 600;
+  --wt-weight-heading: 650;
+  --wt-mark-radius: 50%;
+  --wt-mark-halo: color-mix(in srgb, currentcolor 22%, transparent);
+  --wt-chain-line: color-mix(in srgb, var(--wp-color-foreground) 28%, transparent);
+}

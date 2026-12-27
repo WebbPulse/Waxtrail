@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
       infra: ${{ steps.filter.outputs.infra }}
     steps:
       - name: Check out the repository
@@ -31,6 +32,9 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'frontend/**'
               - '.github/workflows/ci.yml'
             infra:
               - 'infra/**'
@@ -59,6 +63,32 @@ jobs:
       coverage-source: waxtrail
       pytest-args: ""
       codeartifact-domain: webbpulse
+      aws-region: us-west-2
+    secrets:
+      role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+
+  frontend:
+    name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/.github/.github/workflows/typescript-ci.yml@v3
+    with:
+      node-version: "22"
+      working-directory: frontend
+      package-manager: pnpm
+      lint-command: pnpm run lint
+      format-check-command: pnpm run format:check
+      typecheck-command: pnpm run type-check
+      test-command: pnpm run test
+      build-command: pnpm run build
+      audit-level: moderate
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      codeartifact-namespace: "@webbpulse"
       aws-region: us-west-2
     secrets:
       role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
@@ -138,7 +168,7 @@ jobs:
     name: all-checks-passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, backend, infra-lint, infra-test, workflow-lint, dependency-pins, standards]
+    needs: [changes, backend, frontend, infra-lint, infra-test, workflow-lint, dependency-pins, standards]
     if: always()
     steps:
       - name: Fail unless every upstream job passed, and every job whose area changed ran
@@ -147,5 +177,6 @@ jobs:
           needs-json: ${{ toJSON(needs) }}
           required-when-changed: |
             backend: backend
+            frontend: frontend
             infra-lint: infra
             infra-test: infra

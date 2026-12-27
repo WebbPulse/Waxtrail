@@ -1,0 +1,116 @@
+/**
+ * The event filters as the address bar holds them.
+ */
+
+import type { EventFilters } from '../api/waxtrail';
+import type { TimeZoneChoice } from '../viewer/format';
+
+/** The filter names used in the console's address. */
+export const FILTER_PARAMS = ['actor', 'action', 'target_type', 'target_id', 'from', 'to'] as const;
+
+/** One filter's name in the console's address. */
+export type FilterParam = (typeof FILTER_PARAMS)[number];
+
+/**
+ * The filters: every field present, empty when unset. In the address the times
+ * are instants, so a link means the same in every zone; in the form they are
+ * the local times a `datetime-local` input holds.
+ */
+export type FilterValues = Record<FilterParam, string>;
+
+/**
+ * Reads the filters from the address.
+ *
+ * @param params - The address's search parameters.
+ * @returns Every filter, empty when unset.
+ */
+export function readFilters(params: URLSearchParams): FilterValues {
+  return {
+    actor: params.get('actor') ?? '',
+    action: params.get('action') ?? '',
+    target_type: params.get('target_type') ?? '',
+    target_id: params.get('target_id') ?? '',
+    from: toInstant(params.get('from') ?? '', 'local'),
+    to: toInstant(params.get('to') ?? '', 'local'),
+  };
+}
+
+/**
+ * Writes the filters as search parameters, leaving out the empty ones.
+ *
+ * @param values - The filters as typed.
+ * @returns The search parameters.
+ */
+export function writeFilters(values: FilterValues): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const name of FILTER_PARAMS) {
+    const value = values[name].trim();
+    if (value !== '') {
+      params.set(name, value);
+    }
+  }
+  return params;
+}
+
+/**
+ * Reads a typed date and time as an instant.
+ *
+ * @param typed - The value of a `datetime-local` input.
+ * @param zone - The zone it was typed in.
+ * @returns The ISO 8601 instant, or an empty string when it is empty or malformed.
+ */
+export function toInstant(typed: string, zone: TimeZoneChoice): string {
+  const time = new Date(typed !== '' && zone === 'utc' ? `${typed}Z` : typed);
+  return typed === '' || Number.isNaN(time.getTime()) ? '' : time.toISOString();
+}
+
+/**
+ * Writes an instant as a `datetime-local` input holds it.
+ *
+ * @param instant - An ISO 8601 instant, or empty.
+ * @param zone - The zone to write it in.
+ * @returns The input's value, empty when the instant is empty or malformed.
+ */
+export function toTyped(instant: string, zone: TimeZoneChoice): string {
+  const time = new Date(instant);
+  if (instant === '' || Number.isNaN(time.getTime())) {
+    return '';
+  }
+  const offset = zone === 'utc' ? 0 : time.getTimezoneOffset() * 60_000;
+  return new Date(time.getTime() - offset).toISOString().slice(0, 16);
+}
+
+/**
+ * Turns the filters in the address into the ones the API takes.
+ *
+ * @param values - The filters, their times as instants.
+ * @returns The set filters only.
+ */
+export function toEventFilters(values: FilterValues): EventFilters {
+  return {
+    ...(values.actor ? { actor: values.actor } : {}),
+    ...(values.action ? { action: values.action } : {}),
+    ...(values.target_type ? { targetType: values.target_type } : {}),
+    ...(values.target_type && values.target_id ? { targetId: values.target_id } : {}),
+    ...(values.from ? { from: values.from } : {}),
+    ...(values.to ? { to: values.to } : {}),
+  };
+}
+
+/**
+ * Says what stops a filter set from being applied.
+ *
+ * @param values - The filters as typed.
+ * @returns The problem beside the field it belongs to, or null when there is none.
+ */
+export function filterProblem(
+  values: FilterValues,
+): { field: FilterParam; message: string } | null {
+  if (values.target_id.trim() !== '' && values.target_type.trim() === '') {
+    return { field: 'target_type', message: 'Add the target type to filter by target ID.' };
+  }
+  if (values.from !== '' && values.to !== '' && new Date(values.to) <= new Date(values.from)) {
+    return { field: 'to', message: 'Choose a time after From.' };
+  }
+  return null;
+}
