@@ -66,7 +66,10 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `GET /v1/facets` (same key: one organization's recorded actions and target types,
   at most 500 of each with `truncated`), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
-  `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
+  `python -m waxtrail.cli verify`), `POST`/`GET /v1/verify-runs` (same key: record a
+  check of one organization's whole chain, a page per call with `run_id` until it is no
+  longer `unfinished`, and list them; an ended run is appended to the tenant's
+  `waxtrail` stream), `GET /v1/streams/{organization_id}/proof?date=`
   (Bearer API key with `events:read`, the caller's own tenant only: the stream's
   inclusion proof in that day's root with the signed statement and signature, 404
   for no signed root, no leaf or a shredded tenant; the API role reads `roots/*`

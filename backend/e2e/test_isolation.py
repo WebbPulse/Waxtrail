@@ -221,6 +221,7 @@ def test_tenants_read_nothing_of_each_other(probe_tenants: tuple[ProbeTenant, ..
         IsolationCase(method="GET", path="/v1/events/1", seed=owned, query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/facets", seed=owned, query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", seed=owned, query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(method="GET", path="/v1/verify-runs", seed=owned, query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/api-keys", seed=owned),
         IsolationCase(method="GET", path="/v1/me", seed=owned),
         IsolationCase(method="GET", path="/v1/workload-identities", seed=owned),

@@ -20,6 +20,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/workload-identities",
         "/v1/workload-identities/{identity_id}",
         "/v1/verify",
+        "/v1/verify-runs",
         "/v1/streams/{organization_id}/proof",
         "/v1/exports",
         "/v1/exports/{export_id}",
