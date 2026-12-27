@@ -15,6 +15,7 @@ import {
   AuditEventSchema,
   EventExportSchema,
   EventPageSchema,
+  FacetsSchema,
   IdentityPageSchema,
   MintedKeySchema,
   VerificationSchema,
@@ -22,6 +23,7 @@ import {
   type AuditEvent,
   type EventExport,
   type ExportFormat,
+  type Facets,
   type MintedKey,
   type Scope,
   type Verification,
@@ -89,6 +91,8 @@ export interface WaxtrailApi {
     seq: number,
     signal?: AbortSignal,
   ) => Promise<AuditEvent | null>;
+  /** Reads the actions and target types the organization's events have used. */
+  readFacets: (organizationId: string, signal?: AbortSignal) => Promise<Facets>;
   /** Recomputes the hash chain from one sequence to another, one page at a time. */
   verify: (
     organizationId: string,
@@ -190,6 +194,14 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         }
         throw error;
       }
+    },
+    readFacets: async (organizationId, signal) => {
+      const { data } = await client.get('/v1/facets', {
+        query: { organization_id: organizationId },
+        ...(signal ? { signal } : {}),
+        parse: FacetsSchema,
+      });
+      return data;
     },
     verify: async (organizationId, range, signal) => {
       const { data } = await client.get('/v1/verify', {

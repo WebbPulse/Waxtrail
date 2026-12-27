@@ -321,9 +321,11 @@ pre {
   font-weight: var(--wt-weight-strong);
 }
 
-.wt-filter-count {
-  margin-left: 0.5rem;
-  color: var(--wt-claret);
+.wt-picker-note {
+  padding: 0.5rem 0.75rem;
+  margin: 0;
+  color: var(--wp-color-muted-foreground);
+  font-size: 0.8125rem;
 }
 
 .wt-filters form {
