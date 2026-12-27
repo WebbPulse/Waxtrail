@@ -1,9 +1,7 @@
 locals {
-  console_enabled = local.apex_zone_enabled || local.staging_zone_enabled
+  console_enabled = local.environment_zone_enabled
   console_count   = local.console_enabled ? 1 : 0
-
-  environment_domain = local.apex_zone_enabled ? var.domain_name : local.staging_zone_name
-  console_host       = "app.${local.environment_domain}"
+  console_host    = "app.${local.environment_domain}"
 }
 
 module "console_certificate" {
