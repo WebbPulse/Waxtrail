@@ -55,19 +55,22 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
   Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
   register in `waxtrail/wiring.py` (`webbpulse.composition`): `status`,
-  `events` and `api_keys`
+  `events`, `identity`, `exports` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
   `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
-  first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  first, cursor sealed under the tenant KEK), `GET /v1/events/{seq}` (one
+  event of one organization, same key and integrity check), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
   `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
   (Bearer API key with `events:read`, the caller's own tenant only: the stream's
   inclusion proof in that day's root with the signed statement and signature, 404
   for no signed root, no leaf or a shredded tenant; the API role reads `roots/*`
   but cannot list it, so S3's `AccessDenied` there means absent),
+  `GET /v1/me` (any valid Bearer API key: its id, name, scopes and, with
+  `events:read`, a page of its tenant's organizations),
   `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
   `POST /v1/api-keys/{key_id}/rotate` (the shared
   `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,

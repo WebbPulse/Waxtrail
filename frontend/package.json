@@ -19,6 +19,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource-variable/instrument-sans": "6.0.0",
+    "@fontsource-variable/jetbrains-mono": "6.0.0",
+    "@fontsource/libre-caslon-text": "6.0.0",
     "@webbpulse/api-client": "0.36.2",
     "@webbpulse/app-shell": "0.7.0",
     "@webbpulse/config": "0.14.2",

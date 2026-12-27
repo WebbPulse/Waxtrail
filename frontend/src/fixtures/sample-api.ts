@@ -331,6 +331,21 @@ export function createSampleFetch({
   }
 
   /**
+   * Answers one event by its sequence.
+   *
+   * @param events - The events, newest first.
+   * @param query - The request's search parameters.
+   * @param seq - The sequence.
+   * @returns The event, or a 404.
+   */
+  function read(events: readonly AuditEvent[], query: URLSearchParams, seq: number): Response {
+    const event = events.find((candidate) => candidate.seq === seq);
+    return event && event.organization_id === query.get('organization_id')
+      ? json(event)
+      : json({ detail: 'Event not found.' }, 404);
+  }
+
+  /**
    * Answers a check of part of the chain.
    *
    * @param events - The events, newest first.
@@ -386,6 +401,10 @@ export function createSampleFetch({
     }
     if (url.pathname === '/v1/events') {
       return list(await chain, url.searchParams);
+    }
+    const [, seq] = /^\/v1\/events\/(\d+)$/.exec(url.pathname) ?? [];
+    if (seq !== undefined) {
+      return read(await chain, url.searchParams, Number(seq));
     }
     if (url.pathname === '/v1/verify') {
       return verify(await chain, url.searchParams);
