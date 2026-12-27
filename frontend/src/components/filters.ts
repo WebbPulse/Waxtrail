@@ -3,6 +3,7 @@
  */
 
 import type { EventFilters } from '../api/waxtrail';
+import type { TimeZoneChoice } from '../viewer/format';
 
 /** The filter names used in the console's address. */
 export const FILTER_PARAMS = ['actor', 'action', 'target_type', 'target_id', 'from', 'to'] as const;
@@ -10,7 +11,11 @@ export const FILTER_PARAMS = ['actor', 'action', 'target_type', 'target_id', 'fr
 /** One filter's name in the console's address. */
 export type FilterParam = (typeof FILTER_PARAMS)[number];
 
-/** The filters as typed: every field present, empty when unset. */
+/**
+ * The filters: every field present, empty when unset. In the address the times
+ * are instants, so a link means the same in every zone; in the form they are
+ * the local times a `datetime-local` input holds.
+ */
 export type FilterValues = Record<FilterParam, string>;
 
 /**
@@ -25,8 +30,8 @@ export function readFilters(params: URLSearchParams): FilterValues {
     action: params.get('action') ?? '',
     target_type: params.get('target_type') ?? '',
     target_id: params.get('target_id') ?? '',
-    from: params.get('from') ?? '',
-    to: params.get('to') ?? '',
+    from: toInstant(params.get('from') ?? '', 'local'),
+    to: toInstant(params.get('to') ?? '', 'local'),
   };
 }
 
@@ -48,32 +53,47 @@ export function writeFilters(values: FilterValues): URLSearchParams {
 }
 
 /**
- * Reads a local date and time as an instant.
+ * Reads a typed date and time as an instant.
  *
- * @param local - The value of a `datetime-local` input.
- * @returns The ISO 8601 instant, or undefined when it is empty or malformed.
+ * @param typed - The value of a `datetime-local` input.
+ * @param zone - The zone it was typed in.
+ * @returns The ISO 8601 instant, or an empty string when it is empty or malformed.
  */
-function toInstant(local: string): string | undefined {
-  const time = new Date(local);
-  return local === '' || Number.isNaN(time.getTime()) ? undefined : time.toISOString();
+export function toInstant(typed: string, zone: TimeZoneChoice): string {
+  const time = new Date(typed !== '' && zone === 'utc' ? `${typed}Z` : typed);
+  return typed === '' || Number.isNaN(time.getTime()) ? '' : time.toISOString();
 }
 
 /**
- * Turns the filters as typed into the ones the API takes.
+ * Writes an instant as a `datetime-local` input holds it.
  *
- * @param values - The filters as typed.
+ * @param instant - An ISO 8601 instant, or empty.
+ * @param zone - The zone to write it in.
+ * @returns The input's value, empty when the instant is empty or malformed.
+ */
+export function toTyped(instant: string, zone: TimeZoneChoice): string {
+  const time = new Date(instant);
+  if (instant === '' || Number.isNaN(time.getTime())) {
+    return '';
+  }
+  const offset = zone === 'utc' ? 0 : time.getTimezoneOffset() * 60_000;
+  return new Date(time.getTime() - offset).toISOString().slice(0, 16);
+}
+
+/**
+ * Turns the filters in the address into the ones the API takes.
+ *
+ * @param values - The filters, their times as instants.
  * @returns The set filters only.
  */
 export function toEventFilters(values: FilterValues): EventFilters {
-  const from = toInstant(values.from);
-  const to = toInstant(values.to);
   return {
     ...(values.actor ? { actor: values.actor } : {}),
     ...(values.action ? { action: values.action } : {}),
     ...(values.target_type ? { targetType: values.target_type } : {}),
     ...(values.target_type && values.target_id ? { targetId: values.target_id } : {}),
-    ...(from ? { from } : {}),
-    ...(to ? { to } : {}),
+    ...(values.from ? { from: values.from } : {}),
+    ...(values.to ? { to: values.to } : {}),
   };
 }
 

@@ -3,10 +3,10 @@
  * organization ID are what identifies a reader.
  */
 
-import { ApiError, errorMessage } from '@webbpulse/api-client';
 import { Button, Field, Input } from '@webbpulse/ui';
 import { useState, type FormEvent } from 'react';
 
+import { explain, hasStatus } from '../api/errors';
 import type { Credentials } from '../session';
 
 /** Props of {@link SignInPage}. */
@@ -41,9 +41,9 @@ export function SignInPage({ onSignIn }: SignInPageProps) {
     } catch (failure) {
       setBusy(false);
       setError(
-        failure instanceof ApiError && failure.status === 401
+        hasStatus(failure, 401)
           ? 'That API key was not accepted. Check that it is complete and has not been revoked.'
-          : errorMessage(failure, 'Waxtrail could not be reached. Try again.'),
+          : explain(failure, 'Waxtrail could not be reached. Try again.'),
       );
     }
   }
@@ -56,7 +56,10 @@ export function SignInPage({ onSignIn }: SignInPageProps) {
       }}
     >
       <h2>Open an audit trail</h2>
-      <p>Use an API key that can read events. It stays in this tab and is forgotten on reload.</p>
+      <p>
+        Use a read-only API key: <code>events:read</code> is the only scope this page needs. The key
+        stays in this tab and is forgotten on reload.
+      </p>
       <Field label="API key" required error={error ?? undefined}>
         {(control) => (
           <Input

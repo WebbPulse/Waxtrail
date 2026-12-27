@@ -5,8 +5,15 @@
 import { Button, Field, Input } from '@webbpulse/ui';
 import { useState, type FormEvent } from 'react';
 
-import { formatZone } from '../viewer/format';
-import { FILTER_PARAMS, filterProblem, type FilterParam, type FilterValues } from './filters';
+import { formatZone, type TimeZoneChoice } from '../viewer/format';
+import {
+  FILTER_PARAMS,
+  filterProblem,
+  toInstant,
+  toTyped,
+  type FilterParam,
+  type FilterValues,
+} from './filters';
 
 /** Props of {@link EventFilterForm}. */
 export interface EventFilterFormProps {
@@ -14,6 +21,8 @@ export interface EventFilterFormProps {
   applied: FilterValues;
   /** Called with the filters to show. */
   onApply: (values: FilterValues) => void;
+  /** The zone the times are typed in. */
+  zone: TimeZoneChoice;
 }
 
 /** Each field's label, placeholder and input type. */
@@ -29,11 +38,12 @@ const FIELDS: Record<FilterParam, { label: string; placeholder?: string; type?: 
 /**
  * Names the time zone a typed time is read in, which can change with its date.
  *
- * @param local - The value of a `datetime-local` input, or empty.
+ * @param typed - The value of a `datetime-local` input, or empty.
+ * @param zone - The zone.
  * @returns The zone's short name.
  */
-function zoneOf(local: string): string {
-  return formatZone(local === '' ? new Date().toISOString() : local);
+function zoneOf(typed: string, zone: TimeZoneChoice): string {
+  return formatZone(toInstant(typed, zone) || new Date().toISOString(), zone);
 }
 
 /** No filters. */
@@ -48,13 +58,17 @@ const NO_FILTERS: FilterValues = {
 
 /**
  * Edits a copy of the applied filters and hands them back on submit. Give it a
- * `key` that changes with the applied filters, so it follows the address.
+ * `key` that changes with the applied filters and the zone, so it follows both.
  *
- * @param props - The applied filters and the apply handler.
+ * @param props - The applied filters, the apply handler and the zone.
  * @returns The form.
  */
-export function EventFilterForm({ applied, onApply }: EventFilterFormProps) {
-  const [values, setValues] = useState(applied);
+export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps) {
+  const [values, setValues] = useState<FilterValues>({
+    ...applied,
+    from: toTyped(applied.from, zone),
+    to: toTyped(applied.to, zone),
+  });
   const [submitted, setSubmitted] = useState(false);
   const problem = submitted ? filterProblem(values) : null;
   const active = FILTER_PARAMS.filter((name) => applied[name] !== '').length;
@@ -68,7 +82,11 @@ export function EventFilterForm({ applied, onApply }: EventFilterFormProps) {
     event.preventDefault();
     setSubmitted(true);
     if (filterProblem(values) === null) {
-      onApply(values);
+      onApply({
+        ...values,
+        from: toInstant(values.from, zone),
+        to: toInstant(values.to, zone),
+      });
     }
   }
 
@@ -84,7 +102,9 @@ export function EventFilterForm({ applied, onApply }: EventFilterFormProps) {
             key={name}
             label={FIELDS[name].label}
             hint={
-              FIELDS[name].type === 'datetime-local' ? `In ${zoneOf(values[name])}` : 'Exact match'
+              FIELDS[name].type === 'datetime-local'
+                ? `In ${zoneOf(values[name], zone)}`
+                : 'Exact match'
             }
             error={problem?.field === name ? problem.message : undefined}
           >

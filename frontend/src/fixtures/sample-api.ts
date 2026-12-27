@@ -4,6 +4,7 @@
  */
 
 import type { AuditEvent, Outcome, Verification } from '../api/schemas';
+import { computeHash, GENESIS_HASH } from '../viewer/hash';
 
 /** The organization the sample events belong to. */
 export const SAMPLE_ORGANIZATION = 'org_northwind';
@@ -93,14 +94,33 @@ function sampleHash(seed: number): string {
   return digits;
 }
 
+/** A sample event before it is linked. */
+type SampleRecord = Pick<
+  AuditEvent,
+  | 'id'
+  | 'organization_id'
+  | 'seq'
+  | 'occurred_at'
+  | 'received_at'
+  | 'action'
+  | 'actor'
+  | 'target'
+  | 'context'
+  | 'before'
+  | 'after'
+  | 'outcome'
+  | 'dry_run'
+  | 'reason'
+>;
+
 /**
- * Builds the sample event at a sequence.
+ * Builds the sample event at a sequence, before it is linked.
  *
  * @param seq - The sequence, from 1.
  * @param total - The sequence of the newest event.
  * @returns The event.
  */
-function sampleEvent(seq: number, total: number): AuditEvent {
+function sampleRecord(seq: number, total: number): SampleRecord {
   const age = total - seq;
   const at = new Date(NEWEST - age * 17 * 60_000 - (age % 7) * 43_000);
   const sample = SAMPLES[(age * 5) % SAMPLES.length] ?? SAMPLES[0]!;
@@ -120,9 +140,29 @@ function sampleEvent(seq: number, total: number): AuditEvent {
       correlation_id: `cor_${sampleHash(seq + 9000).slice(0, 12)}`,
     },
     dry_run: false,
-    prev_hash: seq === 1 ? '0'.repeat(64) : sampleHash(seq - 1),
-    hash: sampleHash(seq),
   };
+}
+
+/**
+ * Links the sample events into one chain, oldest first.
+ *
+ * @param total - How many events there are.
+ * @param tamperedAt - The sequence whose record is altered after it was hashed.
+ * @returns The events, newest first.
+ */
+async function sampleChain(total: number, tamperedAt?: number): Promise<AuditEvent[]> {
+  const events: AuditEvent[] = [];
+  let previous = GENESIS_HASH;
+  for (let seq = 1; seq <= total; seq += 1) {
+    const record = { ...sampleRecord(seq, total), prev_hash: previous };
+    previous = await computeHash(record);
+    events.push({
+      ...record,
+      hash: previous,
+      ...(seq === tamperedAt ? { action: 'issue.tampered' } : {}),
+    });
+  }
+  return events.reverse();
 }
 
 /** What a sample API holds. */
@@ -157,15 +197,16 @@ export function createSampleFetch({
   brokenAt,
   apiKey,
 }: SampleApiOptions = {}): typeof globalThis.fetch {
-  const events = Array.from({ length: total }, (_, index) => sampleEvent(total - index, total));
+  const chain = sampleChain(total, brokenAt);
 
   /**
    * Answers one page of the event list.
    *
+   * @param events - The events, newest first.
    * @param query - The request's search parameters.
    * @returns The page.
    */
-  function list(query: URLSearchParams): Response {
+  function list(events: readonly AuditEvent[], query: URLSearchParams): Response {
     const from = query.get('from');
     const to = query.get('to');
     const matching = events.filter(
@@ -176,7 +217,7 @@ export function createSampleFetch({
         [null, event.target?.type].includes(query.get('target_type')) &&
         [null, event.target?.id].includes(query.get('target_id')) &&
         (from === null || event.occurred_at >= from) &&
-        (to === null || event.occurred_at <= to),
+        (to === null || event.occurred_at < to),
     );
     const start = Number(query.get('cursor') ?? 0);
     const end = start + Number(query.get('limit') ?? 50);
@@ -189,21 +230,23 @@ export function createSampleFetch({
   /**
    * Answers a check of part of the chain.
    *
+   * @param events - The events, newest first.
    * @param query - The request's search parameters.
    * @returns What the check found.
    */
-  function verify(query: URLSearchParams): Response {
+  function verify(events: readonly AuditEvent[], query: URLSearchParams): Response {
     const organization = query.get('organization_id') ?? '';
     const head = organization === SAMPLE_ORGANIZATION ? total : 0;
     const from = Number(query.get('from_seq') ?? 1);
     const last = Math.min(Number(query.get('to_seq') ?? head), head);
     const end = Math.min(last, from + VERIFY_PAGE - 1);
     const broken = brokenAt !== undefined && brokenAt >= from && brokenAt <= end;
+    const hashAt = (seq: number): string => events[total - seq]?.hash ?? GENESIS_HASH;
     const anchored = Math.floor(total / 100) * 100;
     const body: Verification = {
       ok: !broken,
       organization_id: organization,
-      head: { seq: head, hash: sampleHash(head) },
+      head: { seq: head, hash: hashAt(head) },
       from_seq: from,
       to_seq: broken ? brokenAt : end,
       checked: Math.max((broken ? brokenAt : end) - from + 1, 0),
@@ -212,8 +255,8 @@ export function createSampleFetch({
             broken_link: {
               seq: brokenAt,
               reason: 'the stored event does not match its hash',
-              expected_hash: sampleHash(brokenAt),
-              actual_hash: sampleHash(brokenAt + 5000),
+              expected_hash: sampleHash(brokenAt + 5000),
+              actual_hash: hashAt(brokenAt),
             },
           }
         : {}),
@@ -221,7 +264,7 @@ export function createSampleFetch({
         ? {
             checkpoint: {
               seq: anchored,
-              hash: sampleHash(anchored),
+              hash: hashAt(anchored),
               anchored_at: new Date(NEWEST - 3_600_000).toISOString(),
               matches: true,
             },
@@ -232,19 +275,19 @@ export function createSampleFetch({
     return json(body);
   }
 
-  return (input, init) => {
+  return async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (apiKey !== undefined && request.headers.get('authorization') !== `Bearer ${apiKey}`) {
-      return Promise.resolve(json({ detail: 'Invalid API key.' }, 401));
+      return json({ detail: 'Invalid API key.' }, 401);
     }
     if (url.pathname === '/v1/events') {
-      return Promise.resolve(list(url.searchParams));
+      return list(await chain, url.searchParams);
     }
     if (url.pathname === '/v1/verify') {
-      return Promise.resolve(verify(url.searchParams));
+      return verify(await chain, url.searchParams);
     }
-    return Promise.resolve(json({ detail: 'Not found.' }, 404));
+    return json({ detail: 'Not found.' }, 404);
   };
 }
 

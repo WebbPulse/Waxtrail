@@ -9,7 +9,13 @@ import type { ReactNode } from 'react';
 import type { AuditEvent } from '../api/schemas';
 import { ChainCheck, type ChainCheckState } from './ChainCheck';
 import { OutcomeBadge } from './EventList';
-import { changedFields, formatInstant, formatNumber, formatValue } from './format';
+import {
+  changedFields,
+  formatInstant,
+  formatNumber,
+  formatValue,
+  type TimeZoneChoice,
+} from './format';
 
 /** Props of {@link EventDetail}. */
 export interface EventDetailProps {
@@ -17,6 +23,10 @@ export interface EventDetailProps {
   event: AuditEvent;
   /** Where the event's hash-chain check stands. */
   chain: ChainCheckState;
+  /** Runs the check. */
+  onCheck: () => void;
+  /** The zone times are written in. */
+  zone: TimeZoneChoice;
 }
 
 /** Props of {@link Fact}. */
@@ -70,8 +80,16 @@ function Changes({ before, after }: ChangesProps) {
           const current = formatValue(change.after);
           return (
             <Fact key={change.field} name={change.field}>
-              {old === null ? null : <del>{old}</del>}
-              {current === null ? null : <ins>{current}</ins>}
+              {old === null ? null : (
+                <span>
+                  <span className="wt-change-side">Before</span> <del>{old}</del>
+                </span>
+              )}
+              {current === null ? null : (
+                <span>
+                  <span className="wt-change-side">After</span> <ins>{current}</ins>
+                </span>
+              )}
             </Fact>
           );
         })}
@@ -86,25 +104,28 @@ function Changes({ before, after }: ChangesProps) {
  * @param props - The event and the state of its check.
  * @returns The detail.
  */
-export function EventDetail({ event, chain }: EventDetailProps) {
+export function EventDetail({ event, chain, onCheck, zone }: EventDetailProps) {
   const { actor, target } = event;
-  const context = Object.entries(event.context);
+  const context = Object.entries(event.context ?? {});
   return (
     <article className="wt-detail" aria-labelledby="wt-detail-title">
       <header>
         <p className="wt-detail-seq">Event {formatNumber(event.seq)}</p>
         <h2 id="wt-detail-title">{event.action}</h2>
         <p className="wt-detail-when">
-          <time dateTime={event.occurred_at}>{formatInstant(event.occurred_at)}</time>
+          <time dateTime={event.occurred_at}>{formatInstant(event.occurred_at, zone)}</time>
           <OutcomeBadge outcome={event.outcome} />
           {event.dry_run ? <Badge variant="outline">Dry run</Badge> : null}
         </p>
+        {zone === 'local' ? (
+          <p className="wt-detail-utc">{formatInstant(event.occurred_at, 'utc')}</p>
+        ) : null}
         {event.reason ? <p>{event.reason}</p> : null}
       </header>
 
       <section>
         <h3>Hash chain</h3>
-        <ChainCheck event={event} state={chain} />
+        <ChainCheck event={event} state={chain} onCheck={onCheck} zone={zone} />
       </section>
 
       <section>
@@ -129,6 +150,11 @@ export function EventDetail({ event, chain }: EventDetailProps) {
           ) : null}
           {actor.on_behalf_of ? (
             <Fact name="On behalf of">{actor.on_behalf_of.name ?? actor.on_behalf_of.id}</Fact>
+          ) : null}
+          {actor.parent_id ? (
+            <Fact name="Parent ID">
+              <code>{actor.parent_id}</code>
+            </Fact>
           ) : null}
         </dl>
       </section>
@@ -161,6 +187,13 @@ export function EventDetail({ event, chain }: EventDetailProps) {
           </dl>
         </section>
       ) : null}
+
+      {event.payload === undefined ? null : (
+        <section>
+          <h3>Payload</h3>
+          <pre>{JSON.stringify(event.payload, null, 2)}</pre>
+        </section>
+      )}
 
       <section>
         <div className="wt-section-head">

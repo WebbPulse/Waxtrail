@@ -5,8 +5,9 @@
 import { createApiClient } from '@webbpulse/api-client';
 import { clearPolledQueryCache } from '@webbpulse/api-client/react';
 import { useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Link, Navigate, Route, Routes } from 'react-router-dom';
 
+import { hasStatus } from './api/errors';
 import { createWaxtrailApi } from './api/waxtrail';
 import { EventsPage } from './components/EventsPage';
 import { Layout } from './components/Layout';
@@ -41,6 +42,7 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
 
   /**
    * Tries the credentials and starts a session when the API accepts the key.
+   * A 409 still opens one: the key is good, and the reader needs the chain check.
    *
    * @param credentials - The key and the organization.
    */
@@ -51,7 +53,13 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
       getAuthToken: () => apiKey,
       ...(fetch ? { fetch } : {}),
     };
-    await createWaxtrailApi(createApiClient(options)).listEvents(organizationId, {});
+    try {
+      await createWaxtrailApi(createApiClient(options)).listEvents(organizationId, {});
+    } catch (error) {
+      if (!hasStatus(error, 409)) {
+        throw error;
+      }
+    }
     const api = createWaxtrailApi(createApiClient({ ...options, onUnauthorized: signOut }));
     setSession({ id: crypto.randomUUID(), organizationId, api, signOut });
   }
@@ -64,7 +72,14 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
             <>
               <Route index element={<Navigate to="/events" replace />} />
               <Route path="events" element={<EventsPage />} />
-              <Route path="*" element={<p className="wt-missing">Page not found.</p>} />
+              <Route
+                path="*"
+                element={
+                  <p className="wt-missing">
+                    Page not found. <Link to="/events">Go to events</Link>
+                  </p>
+                }
+              />
             </>
           ) : (
             <Route path="*" element={<SignInPage onSignIn={signIn} />} />

@@ -7,7 +7,14 @@
 import { Badge } from '@webbpulse/ui';
 
 import type { AuditEvent, Outcome } from '../api/schemas';
-import { formatDay, formatInstant, formatNumber, formatTime, formatZone } from './format';
+import {
+  formatDay,
+  formatInstant,
+  formatNumber,
+  formatTime,
+  formatZone,
+  type TimeZoneChoice,
+} from './format';
 
 /** Props of {@link EventList}. */
 export interface EventListProps {
@@ -17,6 +24,8 @@ export interface EventListProps {
   selectedSeq: number | null;
   /** Called with the event a person opens. */
   onSelect: (event: AuditEvent) => void;
+  /** The zone days and times are written in. */
+  zone: TimeZoneChoice;
 }
 
 /** The events of one day. */
@@ -30,17 +39,18 @@ interface Day {
  * Groups events that are next to each other by the day they happened.
  *
  * @param events - The events in list order.
+ * @param zone - The zone whose days they are.
  * @returns The days in list order.
  */
-function byDay(events: readonly AuditEvent[]): Day[] {
+function byDay(events: readonly AuditEvent[], zone: TimeZoneChoice): Day[] {
   const days: Day[] = [];
   for (const event of events) {
-    const label = formatDay(event.occurred_at);
+    const label = formatDay(event.occurred_at, zone);
     const last = days.at(-1);
     if (last?.label === label) {
       last.events.push(event);
     } else {
-      days.push({ label, zone: formatZone(event.occurred_at), events: [event] });
+      days.push({ label, zone: formatZone(event.occurred_at, zone), events: [event] });
     }
   }
   return days;
@@ -78,11 +88,11 @@ export function OutcomeBadge({ outcome }: OutcomeBadgeProps) {
  * @param props - The events, the open one and the open handler.
  * @returns The list.
  */
-export function EventList({ events, selectedSeq, onSelect }: EventListProps) {
+export function EventList({ events, selectedSeq, onSelect, zone }: EventListProps) {
   const nextOlder = new Map(events.map((event, index) => [event.seq, events[index + 1]?.seq]));
   return (
     <div className="wt-events">
-      {byDay(events).map((day) => (
+      {byDay(events, zone).map((day) => (
         <section key={`${day.label}-${String(day.events[0]?.seq)}`} aria-label={day.label}>
           <div className="wt-day">
             <h3>{day.label}</h3>
@@ -93,7 +103,12 @@ export function EventList({ events, selectedSeq, onSelect }: EventListProps) {
               const older = nextOlder.get(event.seq);
               const link = older === undefined ? 'end' : older === event.seq - 1 ? 'joined' : 'gap';
               return (
-                <li key={event.id} data-link={link} data-outcome={event.outcome}>
+                <li
+                  key={event.id}
+                  data-seq={event.seq}
+                  data-link={link}
+                  data-outcome={event.outcome}
+                >
                   <button
                     type="button"
                     className="wt-event"
@@ -118,8 +133,11 @@ export function EventList({ events, selectedSeq, onSelect }: EventListProps) {
                         ) : null}
                       </span>
                     </span>
-                    <time dateTime={event.occurred_at} title={formatInstant(event.occurred_at)}>
-                      {formatTime(event.occurred_at)}
+                    <time
+                      dateTime={event.occurred_at}
+                      title={formatInstant(event.occurred_at, zone)}
+                    >
+                      {formatTime(event.occurred_at, zone)}
                     </time>
                   </button>
                 </li>

@@ -1,5 +1,6 @@
 /**
  * The shapes of the Waxtrail API's answers, checked where they enter the console.
+ * An event keeps the fields the console does not know, because its hash covers them.
  */
 
 import { z } from 'zod';
@@ -11,22 +12,22 @@ export const OutcomeSchema = z.enum(['succeeded', 'denied', 'failed']);
 export type Outcome = z.infer<typeof OutcomeSchema>;
 
 /** Who did it. */
-export const ActorSchema = z.object({
+export const ActorSchema = z.looseObject({
   id: z.string(),
   kind: z.string(),
   name: z.string().optional(),
   source: z.string().optional(),
   ip: z.string().optional(),
   amr: z.array(z.string()).optional(),
-  credential: z.object({ id: z.string(), kind: z.string().optional() }).optional(),
+  credential: z.looseObject({ id: z.string(), kind: z.string().optional() }).optional(),
   on_behalf_of: z
-    .object({ id: z.string(), kind: z.string().optional(), name: z.string().optional() })
+    .looseObject({ id: z.string(), kind: z.string().optional(), name: z.string().optional() })
     .optional(),
   parent_id: z.string().optional(),
 });
 
 /** What it was done to. */
-export const TargetSchema = z.object({
+export const TargetSchema = z.looseObject({
   type: z.string(),
   id: z.string(),
   label: z.string().optional(),
@@ -34,7 +35,7 @@ export const TargetSchema = z.object({
 });
 
 /** One recorded event, with its place in the hash chain. */
-export const AuditEventSchema = z.object({
+export const AuditEventSchema = z.looseObject({
   id: z.string(),
   organization_id: z.string(),
   seq: z.number().int(),
@@ -43,9 +44,9 @@ export const AuditEventSchema = z.object({
   action: z.string(),
   actor: ActorSchema,
   target: TargetSchema.optional(),
-  context: z.record(z.string(), z.unknown()).default({}),
+  context: z.record(z.string(), z.unknown()).optional(),
   outcome: OutcomeSchema,
-  dry_run: z.boolean().default(false),
+  dry_run: z.boolean().optional(),
   reason: z.string().optional(),
   payload: z.unknown().optional(),
   before: z.unknown().optional(),

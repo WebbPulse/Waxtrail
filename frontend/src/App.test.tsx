@@ -73,6 +73,28 @@ async function openNewest(): Promise<HTMLElement> {
   return screen.getByRole('complementary', { name: 'Open event' });
 }
 
+/** Opens the newest event and asks for its check. */
+async function checkNewest(): Promise<HTMLElement> {
+  const panel = await openNewest();
+  fireEvent.click(within(panel).getByRole('button', { name: 'Check this event' }));
+  return panel;
+}
+
+/**
+ * Builds a wrapper that answers some list requests itself.
+ *
+ * @param answer - Returns the answer, or null to let the sample API answer.
+ * @returns The wrapper.
+ */
+function onList(answer: (query: URLSearchParams) => Response | null) {
+  return (sample: Fetch): Fetch =>
+    async (input, init) => {
+      const url = new URL(new Request(input, init).url);
+      const own = url.pathname === '/v1/events' ? answer(url.searchParams) : null;
+      return own ?? sample(input, init);
+    };
+}
+
 /**
  * Builds a wrapper that answers some verify requests itself.
  *
@@ -88,6 +110,34 @@ function onVerify(answer: (query: URLSearchParams) => Promise<Response> | null) 
     };
 }
 
+/**
+ * Stands in for the browser's scroll observer.
+ *
+ * @returns A function that scrolls to the end of the list.
+ */
+function watchListEnd(): () => void {
+  let reachEnd: () => void = () => undefined;
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        reachEnd = () => {
+          callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+        };
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    },
+  );
+  return () => {
+    reachEnd();
+  };
+}
+
 /** Every element the page paints as passed. */
 function passedMarks(): NodeListOf<Element> {
   return document.querySelectorAll("[data-result='passed']");
@@ -95,6 +145,7 @@ function passedMarks(): NodeListOf<Element> {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -126,8 +177,9 @@ describe('sign-in', () => {
           : Promise.resolve(Response.json({ detail: 'Refused.' }, { status: 403 })),
       ),
     });
-    await openNewest();
-    await screen.findByText('Not checked');
+    await checkNewest();
+    await screen.findByText('Could not check');
+    click('UTC');
     for (const [input, init] of fetch.mock.calls) {
       const request = new Request(input, init);
       expect(request.url).not.toContain(API_KEY);
@@ -144,23 +196,7 @@ describe('sign-in', () => {
 
 describe('events', () => {
   it('shows the real total, the time zone, and older events at the end of the list', async () => {
-    let reachEnd: () => void = () => undefined;
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(callback: IntersectionObserverCallback) {
-          reachEnd = () => {
-            callback(
-              [{ isIntersecting: true } as IntersectionObserverEntry],
-              this as unknown as IntersectionObserver,
-            );
-          };
-        }
-        observe(): void {}
-        unobserve(): void {}
-        disconnect(): void {}
-      },
-    );
+    const reachEnd = watchListEnd();
     openConsole();
     await screen.findAllByText('120');
     await waitFor(() => {
@@ -191,7 +227,7 @@ describe('events', () => {
     openConsole({ api: { total: 5 } });
     fireEvent.click(await screen.findByText('Filters'));
     type(/^From/, '2026-01-15T09:00');
-    const zone = formatZone('2026-01-15T09:00');
+    const zone = formatZone('2026-01-15T09:00', 'local');
     expect(zone).not.toBe('');
     expect(screen.getByLabelText(/^From/).getAttribute('aria-describedby')).toBeTruthy();
     expect(screen.getAllByText(`In ${zone}`).length).toBeGreaterThan(0);
@@ -217,6 +253,63 @@ describe('events', () => {
   });
 });
 
+describe('reading the page', () => {
+  it('switches every time to UTC and remembers only that', async () => {
+    openConsole({ api: { total: 5 } });
+    await openNewest();
+    click('UTC');
+    expect(screen.getAllByText(/^Times in UTC/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'UTC' }).getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('waxtrail.zone')).toBe('utc');
+  });
+
+  it('moves focus to the open event, and back to its row on Escape', async () => {
+    openConsole({ api: { total: 5 } });
+    const panel = await openNewest();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(panel);
+    });
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    await waitFor(() => {
+      expect(document.activeElement?.closest('[data-seq]')?.getAttribute('data-seq')).toBe('5');
+    });
+  });
+
+  it('starts again from the newest event when the list has moved on', async () => {
+    const reachEnd = watchListEnd();
+    openConsole({
+      wrap: onList((query) =>
+        query.has('cursor') ? Response.json({ detail: 'Invalid cursor.' }, { status: 400 }) : null,
+      ),
+    });
+    await screen.findAllByRole('listitem');
+    await waitForListEndTrigger();
+    act(reachEnd);
+    await screen.findByText(/The list has moved on/);
+    fireEvent.click(screen.getByRole('button', { name: /retry|try again/i }));
+    await waitFor(() => {
+      expect(screen.queryByText(/The list has moved on/)).toBeNull();
+      expect(screen.getAllByRole('listitem')).toHaveLength(50);
+    });
+  });
+
+  it('still opens when the newest page fails its integrity check', async () => {
+    openConsole({
+      wrap: onList(() => Response.json({ detail: 'Integrity.' }, { status: 409 })),
+    });
+    await screen.findByText(/failed its integrity check.*Verify the whole chain/);
+    expect(await screen.findByRole('button', { name: 'Verify whole chain' })).toBeTruthy();
+    expect(passedMarks()).toHaveLength(0);
+  });
+
+  it('offers a way back from an unknown address', async () => {
+    openConsole({ path: '/nowhere' });
+    expect((await screen.findByRole('link', { name: 'Go to events' })).getAttribute('href')).toBe(
+      '/events',
+    );
+  });
+});
+
 describe('checking one event', () => {
   it('shows nothing as passed until the server has answered', async () => {
     let answer: () => void = () => undefined;
@@ -234,6 +327,11 @@ describe('checking one event', () => {
       ),
     });
     const panel = await openNewest();
+    expect(within(panel).getByText('Not checked yet.')).toBeTruthy();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Check this event' }));
+    await waitFor(() => {
+      expect(panel.querySelector("[data-result='checking']")).toBeTruthy();
+    });
     expect(passedMarks()).toHaveLength(0);
     act(() => {
       answer();
@@ -241,16 +339,44 @@ describe('checking one event', () => {
     await within(panel).findByText('Hash check passed');
     expect(
       within(panel).getByText(
-        "The Waxtrail server recomputed this event's hash from the stored record. It matches, and so does its link to event 8.",
+        "Your browser recomputed this event's hash from the record shown here, and it matches. The Waxtrail server confirmed its link to event 8.",
       ),
     ).toBeTruthy();
   });
 
   it('reports a failed check', async () => {
     openConsole({ api: { total: 9, brokenAt: 9 } });
-    const panel = await openNewest();
+    const panel = await checkNewest();
     await within(panel).findByText('Hash check failed');
-    expect(within(panel).getByText(/the stored event does not match its hash/)).toBeTruthy();
+    expect(
+      within(panel).getByText(/Your browser recomputed this event's hash.*does not match/),
+    ).toBeTruthy();
+    expect(within(panel).getByText(/compare it with your own logs/)).toBeTruthy();
+    expect(passedMarks()).toHaveLength(0);
+  });
+
+  it('fails when only the server finds the chain broken', async () => {
+    openConsole({
+      api: { total: 9 },
+      wrap: onVerify((query) =>
+        query.get('from_seq') === '1'
+          ? null
+          : Promise.resolve(
+              Response.json({
+                ok: false,
+                organization_id: SAMPLE_ORGANIZATION,
+                head: { seq: 9, hash: 'a' },
+                from_seq: 9,
+                to_seq: 9,
+                checked: 0,
+                broken_link: { seq: 9, reason: 'the previous hash does not match' },
+              }),
+            ),
+      ),
+    });
+    const panel = await checkNewest();
+    await within(panel).findByText('Hash check failed');
+    expect(within(panel).getByText(/server found a problem at event 9/)).toBeTruthy();
     expect(passedMarks()).toHaveLength(0);
   });
 
@@ -264,8 +390,8 @@ describe('checking one event', () => {
           : null,
       ),
     });
-    const panel = await openNewest();
-    await within(panel).findByText('Not checked');
+    const panel = await checkNewest();
+    await within(panel).findByText('Could not check');
     expect(within(panel).getByText('This key cannot verify.')).toBeTruthy();
     expect(passedMarks()).toHaveLength(0);
     refuse = false;
@@ -291,8 +417,8 @@ describe('checking one event', () => {
             ),
       ),
     });
-    const panel = await openNewest();
-    await within(panel).findByText('Not checked');
+    const panel = await checkNewest();
+    await within(panel).findByText('Could not check');
     expect(passedMarks()).toHaveLength(0);
   });
 });
@@ -313,7 +439,7 @@ describe('checking the whole chain', () => {
     await screen.findByRole('button', { name: 'Verify whole chain' });
     click('Verify whole chain');
     await screen.findByText(
-      'Hash check failed at event 700: the stored event does not match its hash.',
+      /^Hash check failed at event 700: the stored event does not match its hash\. Do not rely on/,
     );
     expect(passedMarks()).toHaveLength(0);
   });
@@ -329,7 +455,9 @@ describe('checking the whole chain', () => {
     });
     await screen.findByRole('button', { name: 'Verify whole chain' });
     click('Verify whole chain');
-    await screen.findByText('Not checked. Refused.');
+    await screen.findByText(
+      'Partly checked: events 1 to 500 of 1,200. The rest could not be checked. Refused.',
+    );
     expect(passedMarks()).toHaveLength(0);
   });
 });

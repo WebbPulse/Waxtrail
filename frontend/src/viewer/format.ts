@@ -2,65 +2,95 @@
  * How the viewer writes times, hashes and stored values.
  */
 
-const DAY = new Intl.DateTimeFormat(undefined, {
-  weekday: 'long',
-  day: 'numeric',
-  month: 'long',
-  year: 'numeric',
-});
-const TIME = new Intl.DateTimeFormat(undefined, {
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false,
-});
-const ZONE = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' });
-const FULL = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'long',
-});
-const NUMBER = new Intl.NumberFormat();
+/** Whether times are written in the reader's own zone or in UTC. */
+export type TimeZoneChoice = 'local' | 'utc';
 
-/**
- * Writes the day an instant falls on, in the reader's time zone.
- *
- * @param iso - An ISO 8601 instant.
- * @returns The day.
- */
-export function formatDay(iso: string): string {
-  return DAY.format(new Date(iso));
+/** The formatters of one zone. */
+interface Formatters {
+  day: Intl.DateTimeFormat;
+  time: Intl.DateTimeFormat;
+  zone: Intl.DateTimeFormat;
+  full: Intl.DateTimeFormat;
 }
 
 /**
- * Names the reader's time zone as it stands at an instant, such as PST or PDT.
+ * Builds the formatters of one zone.
+ *
+ * @param timeZone - The zone, or undefined for the reader's own.
+ * @returns The formatters.
+ */
+function formattersFor(timeZone: string | undefined): Formatters {
+  return {
+    day: new Intl.DateTimeFormat(undefined, {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone,
+    }),
+    time: new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZone,
+    }),
+    zone: new Intl.DateTimeFormat(undefined, { timeZoneName: 'short', timeZone }),
+    full: new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long', timeZone }),
+  };
+}
+
+const FORMATTERS: Record<TimeZoneChoice, Formatters> = {
+  local: formattersFor(undefined),
+  utc: formattersFor('UTC'),
+};
+const NUMBER = new Intl.NumberFormat();
+
+/**
+ * Writes the day an instant falls on.
  *
  * @param iso - An ISO 8601 instant.
+ * @param zone - The zone to write it in.
+ * @returns The day.
+ */
+export function formatDay(iso: string, zone: TimeZoneChoice): string {
+  return FORMATTERS[zone].day.format(new Date(iso));
+}
+
+/**
+ * Names a zone as it stands at an instant, such as PST or PDT.
+ *
+ * @param iso - An ISO 8601 instant.
+ * @param zone - The zone.
  * @returns The zone's short name.
  */
-export function formatZone(iso: string): string {
+export function formatZone(iso: string, zone: TimeZoneChoice): string {
   return (
-    ZONE.formatToParts(new Date(iso)).find((part) => part.type === 'timeZoneName')?.value ?? ''
+    FORMATTERS[zone].zone.formatToParts(new Date(iso)).find((part) => part.type === 'timeZoneName')
+      ?.value ?? ''
   );
 }
 
 /**
- * Writes an instant's time of day to the second, in the reader's time zone.
+ * Writes an instant's time of day to the second.
  *
  * @param iso - An ISO 8601 instant.
+ * @param zone - The zone to write it in.
  * @returns The time.
  */
-export function formatTime(iso: string): string {
-  return TIME.format(new Date(iso));
+export function formatTime(iso: string, zone: TimeZoneChoice): string {
+  return FORMATTERS[zone].time.format(new Date(iso));
 }
 
 /**
  * Writes an instant in full, with its time zone.
  *
  * @param iso - An ISO 8601 instant.
+ * @param zone - The zone to write it in.
  * @returns The date and time.
  */
-export function formatInstant(iso: string): string {
-  return FULL.format(new Date(iso));
+export function formatInstant(iso: string, zone: TimeZoneChoice): string {
+  return FORMATTERS[zone].full.format(new Date(iso));
 }
 
 /**

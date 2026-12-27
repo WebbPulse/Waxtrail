@@ -2,17 +2,20 @@
  * The events page: the filters, the list and the open event beside it.
  */
 
-import { errorMessage } from '@webbpulse/api-client';
-import { useInfiniteList, usePolledQuery } from '@webbpulse/api-client/react';
+import { useInfiniteList } from '@webbpulse/api-client/react';
 import { Button, EmptyState, LoadError, SkeletonRows, Spinner } from '@webbpulse/ui';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
-import type { AuditEvent, Verification } from '../api/schemas';
+import { explain, hasStatus } from '../api/errors';
+import type { AuditEvent } from '../api/schemas';
 import { useSession } from '../session';
 import type { ChainCheckState } from '../viewer/ChainCheck';
 import { EventDetail } from '../viewer/EventDetail';
 import { EventList } from '../viewer/EventList';
-import { formatNumber } from '../viewer/format';
+import { formatNumber, formatZone, type TimeZoneChoice } from '../viewer/format';
+import { computeHash } from '../viewer/hash';
+import { useTimeZoneChoice } from '../zone';
 import { ChainStatus } from './ChainStatus';
 import { EventFilterForm } from './EventFilterForm';
 import { readFilters, toEventFilters, writeFilters } from './filters';
@@ -24,33 +27,80 @@ export const EVENT_PARAM = 'event';
 interface OpenEventProps {
   /** The event to show. */
   event: AuditEvent;
+  /** The zone times are written in. */
+  zone: TimeZoneChoice;
 }
 
 /**
- * Shows one event and checks its place in the hash chain.
+ * Shows one event and checks it on demand: the browser recomputes its hash, and
+ * the server confirms its link to the event before.
  *
- * @param props - The event.
+ * @param props - The event and the zone.
  * @returns The detail.
  */
-function OpenEvent({ event }: OpenEventProps) {
-  const { api, id } = useSession();
-  const check = usePolledQuery<Verification>(
-    ({ signal }) =>
-      api.verify(event.organization_id, { fromSeq: event.seq, toSeq: event.seq }, signal),
-    { queryKey: ['verify', id, event.organization_id, event.seq] },
+function OpenEvent({ event, zone }: OpenEventProps) {
+  const { api } = useSession();
+  const [chain, setChain] = useState<ChainCheckState>({ status: 'idle' });
+
+  /** Runs both checks. */
+  async function check(): Promise<void> {
+    setChain({ status: 'checking' });
+    try {
+      const [recomputed, verification] = await Promise.all([
+        computeHash(event),
+        api.verify(event.organization_id, { fromSeq: event.seq, toSeq: event.seq }),
+      ]);
+      setChain({ status: 'done', recomputed, verification });
+    } catch (error) {
+      setChain({ status: 'failed', message: explain(error, 'The event could not be checked.') });
+    }
+  }
+
+  return (
+    <EventDetail
+      event={event}
+      chain={chain}
+      zone={zone}
+      onCheck={() => {
+        void check();
+      }}
+    />
   );
-  const chain: ChainCheckState = check.data
-    ? { status: 'done', verification: check.data }
-    : check.error
-      ? {
-          status: 'failed',
-          message: errorMessage(check.error, 'The hash chain could not be checked.'),
-          retry: () => {
-            void check.refetch();
-          },
-        }
-      : { status: 'checking' };
-  return <EventDetail event={event} chain={chain} />;
+}
+
+/** Props of {@link ZoneSwitch}. */
+interface ZoneSwitchProps {
+  /** The chosen zone. */
+  zone: TimeZoneChoice;
+  /** Called with the zone a person picks. */
+  onChange: (zone: TimeZoneChoice) => void;
+}
+
+/**
+ * Switches every time on the page between the reader's zone and UTC.
+ *
+ * @param props - The choice and its handler.
+ * @returns The switch.
+ */
+function ZoneSwitch({ zone, onChange }: ZoneSwitchProps) {
+  const local = `Local (${formatZone(new Date().toISOString(), 'local')})`;
+  return (
+    <div className="wt-zone" role="group" aria-label="Time zone">
+      {(['local', 'utc'] as const).map((choice) => (
+        <Button
+          key={choice}
+          size="sm"
+          variant={zone === choice ? 'secondary' : 'ghost'}
+          aria-pressed={zone === choice}
+          onClick={() => {
+            onChange(choice);
+          }}
+        >
+          {choice === 'utc' ? 'UTC' : local}
+        </Button>
+      ))}
+    </div>
+  );
 }
 
 /**
@@ -62,16 +112,38 @@ function OpenEvent({ event }: OpenEventProps) {
 export function EventsPage() {
   const { api, id, organizationId } = useSession();
   const [params, setParams] = useSearchParams();
+  const [zone, setZone] = useTimeZoneChoice();
+  const [generation, setGeneration] = useState(0);
   const applied = readFilters(params);
   const filtersKey = writeFilters(applied).toString();
   const selectedSeq = params.has(EVENT_PARAM) ? Number(params.get(EVENT_PARAM)) : null;
   const { items, error, hasMore, isLoading, isFetchingNext, retry, sentinelRef } =
     useInfiniteList<AuditEvent>({
-      queryKey: ['events', id, organizationId, filtersKey],
+      queryKey: ['events', id, organizationId, filtersKey, generation],
       fetchPage: (cursor, { signal }) =>
         api.listEvents(organizationId, toEventFilters(applied), cursor, signal),
     });
   const events = items ?? [];
+  const stale = hasStatus(error, 400) && events.length > 0;
+  const pane = useRef<HTMLElement>(null);
+  const opened = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (selectedSeq !== null) {
+      pane.current?.focus({ preventScroll: true });
+    } else if (opened.current !== null) {
+      document
+        .querySelector<HTMLElement>(`[data-seq='${String(opened.current)}'] button`)
+        ?.focus({ preventScroll: true });
+    }
+    opened.current = selectedSeq;
+  }, [selectedSeq]);
+
+  /** Reads the list again from the newest event. */
+  function startAgain(): void {
+    setGeneration(generation + 1);
+  }
+
   const selected = events.find((event) => event.seq === selectedSeq);
 
   /**
@@ -88,15 +160,25 @@ export function EventsPage() {
   }
 
   return (
-    <div className="wt-events-page" data-open={selectedSeq !== null}>
+    <div
+      className="wt-events-page"
+      data-open={selectedSeq !== null}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && selectedSeq !== null) {
+          open(null);
+        }
+      }}
+    >
       <div className="wt-list-pane">
         <header className="wt-page-head">
           <h2>Events</h2>
+          <ZoneSwitch zone={zone} onChange={setZone} />
         </header>
-        <ChainStatus />
+        <ChainStatus zone={zone} />
         <EventFilterForm
-          key={filtersKey}
+          key={`${zone}-${filtersKey}`}
           applied={applied}
+          zone={zone}
           onApply={(values) => {
             setParams(writeFilters(values));
           }}
@@ -128,14 +210,19 @@ export function EventsPage() {
         <EventList
           events={events}
           selectedSeq={selectedSeq}
+          zone={zone}
           onSelect={(event) => {
             open(event.seq);
           }}
         />
         {error ? (
           <LoadError
-            message={errorMessage(error, 'The events could not be loaded.')}
-            onRetry={retry}
+            message={
+              stale
+                ? 'The list has moved on since it was loaded. Try again to start from the newest event.'
+                : explain(error, 'The events could not be loaded.')
+            }
+            onRetry={stale ? startAgain : retry}
           />
         ) : null}
         {hasMore ? <div ref={sentinelRef} /> : null}
@@ -149,7 +236,7 @@ export function EventsPage() {
         ) : null}
       </div>
       {selectedSeq === null ? null : (
-        <aside className="wt-detail-pane" aria-label="Open event">
+        <aside ref={pane} tabIndex={-1} className="wt-detail-pane" aria-label="Open event">
           <Button
             className="wt-close"
             variant="ghost"
@@ -160,7 +247,7 @@ export function EventsPage() {
           >
             Close
           </Button>
-          {selected ? <OpenEvent key={selected.id} event={selected} /> : null}
+          {selected ? <OpenEvent key={selected.id} event={selected} zone={zone} /> : null}
           {!selected && isLoading ? <Spinner label="Loading the event" /> : null}
           {!selected && !isLoading ? (
             <EmptyState

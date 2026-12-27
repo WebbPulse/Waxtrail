@@ -136,6 +136,12 @@ pre {
   gap: 0.25rem 0.75rem;
 }
 
+.wt-zone {
+  display: flex;
+  margin-left: auto;
+  gap: 0.25rem;
+}
+
 .wt-page-head h2 {
   font-size: 1.5rem;
   font-weight: var(--wt-weight-heading);
@@ -188,12 +194,15 @@ pre {
 
 .wt-mark {
   display: inline-block;
-  width: 0.625rem;
-  height: 0.625rem;
+  width: 1.25rem;
+  height: 1.25rem;
   flex: none;
   border-radius: var(--wt-mark-radius);
-  background: currentcolor;
-  box-shadow: 0 0 0 3px var(--wt-mark-halo);
+  background: var(--wt-mark-halo);
+  font-size: 0.75rem;
+  font-weight: var(--wt-weight-heading);
+  line-height: 1.25rem;
+  text-align: center;
 }
 
 .wt-filters {
@@ -470,6 +479,31 @@ pre {
   background: var(--wp-color-success-soft);
   color: var(--wp-color-success);
   text-decoration: none;
+}
+
+.wt-hash {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.wt-check {
+  justify-self: start;
+}
+
+.wt-detail-pane:focus {
+  outline: none;
+}
+
+.wt-detail-utc,
+.wt-change-side {
+  color: var(--wp-color-muted-foreground);
+  font-size: 0.875rem;
+}
+
+.wt-change-side {
+  display: inline-block;
+  width: 3.25rem;
 }
 
 .wt-section-head {
