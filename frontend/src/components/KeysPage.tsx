@@ -51,6 +51,23 @@ function KeyRow({ apiKey, isOwn, status, zone, onChange }: KeyRowProps) {
         {isOwn ? <Badge variant="info">Signed in with this key</Badge> : null}
         {status === 'active' ? null : <Badge>{status === 'revoked' ? 'Revoked' : 'Expired'}</Badge>}
       </p>
+      <p className="wt-key-facts">
+        <code>{apiKey.prefix}…</code>
+        <span>{apiKey.scopes.join(', ')}</span>
+        <span>Created {formatInstant(apiKey.created_at, zone)}</span>
+        <span>
+          {apiKey.last_used_at === ''
+            ? 'Never used'
+            : `Last used ${formatInstant(apiKey.last_used_at, zone)}`}
+        </span>
+        {status === 'revoked' ? (
+          <span>Revoked {formatInstant(apiKey.revoked_at, zone)}</span>
+        ) : apiKey.expires_at === null ? null : (
+          <span>
+            {status === 'expired' ? 'Expired' : 'Expires'} {formatInstant(apiKey.expires_at, zone)}
+          </span>
+        )}
+      </p>
       {status === 'active' ? (
         <div className="wt-key-actions">
           <Button
@@ -75,23 +92,6 @@ function KeyRow({ apiKey, isOwn, status, zone, onChange }: KeyRowProps) {
           </Button>
         </div>
       ) : null}
-      <p className="wt-key-facts">
-        <code>{apiKey.prefix}…</code>
-        <span>{apiKey.scopes.join(', ')}</span>
-        <span>Created {formatInstant(apiKey.created_at, zone)}</span>
-        <span>
-          {apiKey.last_used_at === ''
-            ? 'Never used'
-            : `Last used ${formatInstant(apiKey.last_used_at, zone)}`}
-        </span>
-        {status === 'revoked' ? (
-          <span>Revoked {formatInstant(apiKey.revoked_at, zone)}</span>
-        ) : apiKey.expires_at === null ? null : (
-          <span>
-            {status === 'expired' ? 'Expired' : 'Expires'} {formatInstant(apiKey.expires_at, zone)}
-          </span>
-        )}
-      </p>
     </li>
   );
 }

@@ -540,6 +540,12 @@ pre {
   color: var(--wp-color-muted-foreground);
 }
 
+.wt-keys {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
 .wt-keys li {
   display: grid;
   align-items: center;
@@ -552,6 +558,11 @@ pre {
 .wt-keys li[data-status='revoked'],
 .wt-keys li[data-status='expired'] {
   color: var(--wp-color-muted-foreground);
+}
+
+.wt-key-name,
+.wt-key-facts {
+  grid-column: 1;
 }
 
 .wt-key-name {
@@ -579,7 +590,8 @@ pre {
 .wt-key-actions {
   display: flex;
   gap: 0.25rem;
-  grid-row: span 2;
+  grid-column: 2;
+  grid-row: 1 / span 2;
 }
 
 .wt-dialog-form {
@@ -673,6 +685,10 @@ pre {
 }
 
 @media (width < 40rem) {
+  .wt-org {
+    display: none;
+  }
+
   .wt-top-end > button {
     flex: none;
   }
@@ -701,6 +717,12 @@ pre {
 
   .wt-keys li {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wt-key-actions {
+    margin-left: -0.75rem;
+    grid-column: 1;
+    grid-row: auto;
   }
 
   .wt-event {

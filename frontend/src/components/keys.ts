@@ -17,7 +17,7 @@ const DISTINCT_PREFIX_LENGTH = 12;
 export const SCOPE_MEANINGS: Readonly<Record<Scope, string>> = {
   'events:write': 'Send events. All a service that records events needs.',
   'events:read': 'Read events and verify the chain.',
-  'org:manage': 'Create, rotate and revoke API keys, including this one.',
+  'org:manage': 'Create, rotate and revoke every API key in the account.',
 };
 
 /**
