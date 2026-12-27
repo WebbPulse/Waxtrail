@@ -18,12 +18,6 @@ TENANT_PARAMETERS: Final = ("tenant-c", "tenant-d")
 `tenant-a` and `tenant-b` are retired: their keys predate the shared keyring's format (AUDIT-97).
 """
 
-READER_PARAMETER: Final = "tenant-c-reader"
-"""The parameter holding a second key of `tenant-c`, which can only read events.
-
-The browser cases sign in with it, so no key that can write or manage keys enters a browser.
-"""
-
 ORGANIZATION_ID: Final = "isolation-e2e"
 """The organization both test tenants record their seed events under."""
 

@@ -114,7 +114,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 def pytest_e2e_cleanup(env: E2EEnvironment, phase: str, created: Sequence[object]) -> None:
-    """Clean up nothing, because no case writes.
+    """Clean up nothing, because no case writes and `reader_key` revokes the key it creates.
 
     Args:
         env: The environment under test, unused.

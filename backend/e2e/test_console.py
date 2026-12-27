@@ -1,9 +1,9 @@
 """The console on staging, driven in a real browser as a dedicated test tenant.
 
-A test tenant signs in with an API key that can only read events, sees its seeded event, opens it and checks the
-whole chain. The browser context refuses every write to the API, keeps no trace and saves no
-screenshot, so the key reaches neither the events table nor an artifact. Production has no
-test tenant and skips these cases.
+A test tenant signs in with a key created for the run that can only read events, sees its seeded
+event, opens it and checks the whole chain. The browser context refuses every write to the API,
+keeps no trace and saves no screenshot, so the key reaches neither the events table nor an
+artifact. Production has no test tenant and skips these cases.
 
 The console holds the key in memory only, so every cold page load starts at the sign-in form.
 The page budget therefore measures what a reader waits for on a shared link: the form, the key
@@ -27,7 +27,8 @@ from e2e.console_page import (
     is_console_api_call,
     refuse_writes,
 )
-from e2e.isolation_tenants import READER_PARAMETER
+from e2e.isolation_tenants import TENANT_PARAMETERS
+from e2e.reader_key import temporary_reader
 from e2e.tenant_credentials import read_credential, ssm_prefix
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     import boto3
     from playwright.sync_api import Browser, BrowserContext, Page, ViewportSize
     from webbpulse.e2e import E2EEnvironment
+    from webbpulse.e2e.client import E2EClient
     from webbpulse.e2e.gate import GateCookies
     from webbpulse.e2e.page_budget import PageBudgetHarness, RequestFilter
 
@@ -49,17 +51,22 @@ UNKNOWN_KEY: Final = SecretStr("not-a-waxtrail-key")
 
 
 @pytest.fixture(scope="session")
-def reader_key(boto3_session: boto3.session.Session) -> SecretStr:
-    """A test tenant's key that can only read events, or skip outside staging.
+def reader_key(anon: E2EClient, boto3_session: boto3.session.Session) -> Iterator[SecretStr]:
+    """A key for this run that can only read a test tenant's events, or skip outside staging.
+
+    The tenant's stored key creates and revokes it, and goes no further than this fixture.
 
     Args:
+        anon: The plugin's gated client with no identity.
         boto3_session: The plugin's boto3 session, under the e2e role.
 
-    Returns:
+    Yields:
         The key.
     """
     prefix = ssm_prefix()
-    return read_credential(boto3_session.client("ssm"), f"{prefix}/{READER_PARAMETER}").api_key
+    stored = read_credential(boto3_session.client("ssm"), f"{prefix}/{TENANT_PARAMETERS[0]}").api_key
+    with temporary_reader(anon.unrecorded(stored.get_secret_value())) as key:
+        yield key
 
 
 @pytest.fixture
