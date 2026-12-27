@@ -24,7 +24,7 @@ from webbpulse.identity.workload import (
 from waxtrail.db import repository
 from waxtrail.domains.workloads import router as workload_router
 from waxtrail.domains.workloads.exchange import STS_REGIONS, aws_verifier, oidc_verifier
-from waxtrail.domains.workloads.router import BAD_PROOF, GITHUB_ISSUER, NO_SUCH_IDENTITY, NOT_REGISTERED
+from waxtrail.domains.workloads.router import GITHUB_ISSUER, NO_SUCH_IDENTITY, REFUSED
 from waxtrail.domains.workloads.store import TOKEN_LIFETIME, WorkloadStore
 from waxtrail.metrics import UNRECORDED_METRIC
 from waxtrail.settings import get_settings, reset_settings_cache
@@ -214,6 +214,19 @@ def aws_exchange(client: TestClient, identity_id: str, audience: str = AUDIENCE)
     return client.post("/v1/auth/token", json={"identity_id": identity_id, "aws_sigv4": {"headers": headers}})
 
 
+def junk_exchange(client: TestClient, identity_id: str) -> httpx2.Response:
+    """Exchange headers that were never a signed STS request.
+
+    Args:
+        client: The test client.
+        identity_id: The identity to claim.
+
+    Returns:
+        The response.
+    """
+    return client.post("/v1/auth/token", json={"identity_id": identity_id, "aws_sigv4": {"headers": {"x": "junk"}}})
+
+
 def oidc_exchange(client: TestClient, identity_id: str, token: str) -> httpx2.Response:
     """Exchange an OIDC token.
 
@@ -249,8 +262,10 @@ def test_registered_role_gets_a_token_with_only_its_scopes(
     assert client.get("/v1/me", headers=headers).json()["key_id"] == identity_id
 
 
-def test_unregistered_caller_is_refused_alike(client: TestClient, admin: dict[str, str], sts: FakeSts) -> None:
-    """Another role, an unknown identity and the wrong kind of proof all get the same 403."""
+def test_refusal_never_tells_whether_an_identity_exists(
+    client: TestClient, admin: dict[str, str], sts: FakeSts
+) -> None:
+    """A junk proof, another role, an unknown identity and the wrong kind of proof all get one answer."""
     identity_id = trust(client, admin).json()["identity_id"]
     unknown = f"wid_{TENANT_A}_{'0' * 32}"
     sts.role_name = "someone-else"
@@ -261,9 +276,12 @@ def test_unregistered_caller_is_refused_alike(client: TestClient, admin: dict[st
         aws_exchange(client, "nonsense"),
         oidc_exchange(client, identity_id, oidc_token()),
         aws_exchange(client, trust_oidc(client, admin)),
+        *(junk_exchange(client, claimed) for claimed in (identity_id, unknown)),
+        *(oidc_exchange(client, claimed, "junk") for claimed in (trust_oidc(client, admin), unknown)),
     ]
 
-    assert {(response.status_code, response.json()["message"]) for response in responses} == {(403, NOT_REGISTERED)}
+    assert {(response.status_code, response.json()["message"]) for response in responses} == {(401, REFUSED)}
+    assert len({frozenset(response.json()) for response in responses}) == 1
 
 
 def test_aws_proof_must_be_signed_for_this_service(
@@ -283,7 +301,7 @@ def test_aws_proof_must_be_signed_for_this_service(
         for headers in ({**signed, "host": "sts.attacker.test"}, unsigned_audience)
     ]
 
-    assert {(response.status_code, response.json()["message"]) for response in responses} == {(401, BAD_PROOF)}
+    assert {(response.status_code, response.json()["message"]) for response in responses} == {(401, REFUSED)}
     refusals = [record for record in caplog.records if record.message == "Refused a workload proof."]
     assert [record.__dict__["reason"] for record in refusals] == ["audience", "sts_host", "headers"]
     assert sts.requests == []
@@ -340,7 +358,7 @@ def test_oidc_token_for_someone_else_is_refused(
     """The wrong audience, subject or issuer, or an expired token, is a 401."""
     response = oidc_exchange(client, trust_oidc(client, admin), oidc_token(**claims))
 
-    assert (response.status_code, response.json()["message"]) == (401, BAD_PROOF)
+    assert (response.status_code, response.json()["message"]) == (401, REFUSED)
 
 
 @pytest.mark.usefixtures("sts")
@@ -348,8 +366,8 @@ def test_required_claims_must_match(client: TestClient, admin: dict[str, str]) -
     """A token that lacks or differs in a required claim is refused."""
     identity_id = trust_oidc(client, admin, claims={"repository_id": "42"})
 
-    assert oidc_exchange(client, identity_id, oidc_token()).status_code == 403
-    assert oidc_exchange(client, identity_id, oidc_token(repository_id="43")).status_code == 403
+    assert oidc_exchange(client, identity_id, oidc_token()).status_code == 401
+    assert oidc_exchange(client, identity_id, oidc_token(repository_id="43")).status_code == 401
     assert oidc_exchange(client, identity_id, oidc_token(repository_id="42")).status_code == 200
 
 
@@ -396,7 +414,7 @@ def test_removing_an_identity_ends_its_tokens(client: TestClient, admin: dict[st
     assert client.delete(path, headers=admin).status_code == 204
 
     assert ingest(client, token).status_code == 401
-    assert aws_exchange(client, identity_id).status_code == 403
+    assert aws_exchange(client, identity_id).status_code == 401
     assert client.get("/v1/workload-identities", headers=admin).json() == {"items": []}
     assert client.delete(path, headers=admin).status_code == 404
     events = key_events(table, TENANT_A)
@@ -405,6 +423,29 @@ def test_removing_an_identity_ends_its_tokens(client: TestClient, admin: dict[st
         "waxtrail.workload_identity.removed",
     ]
     assert {event["target"]["id"] for event in events} == {identity_id}
+
+
+@pytest.mark.usefixtures("sts")
+def test_tenants_trusting_the_same_role_stay_separate(client: TestClient, admin: dict[str, str]) -> None:
+    """Each identity's token reads and writes only its own tenant, though one role proves both."""
+    scopes = ["events:read", "events:write"]
+    tenants = {TENANT_A: admin, TENANT_B: bearer(TENANT_B)}
+    identities = {
+        tenant_id: trust(client, headers, scopes=scopes).json()["identity_id"] for tenant_id, headers in tenants.items()
+    }
+    tokens = {
+        tenant_id: aws_exchange(client, identity_id).json()["access_token"]
+        for tenant_id, identity_id in identities.items()
+    }
+
+    recorded = {tenant_id: ingest(client, token).json()["results"][0]["id"] for tenant_id, token in tokens.items()}
+
+    assert recorded[TENANT_A] != recorded[TENANT_B]
+    for tenant_id, token in tokens.items():
+        headers = {"Authorization": f"Bearer {token}"}
+        listed = client.get("/v1/events", headers=headers, params={"organization_id": "ws_1"}).json()["events"]
+        assert [event["id"] for event in listed] == [recorded[tenant_id]]
+        assert client.get("/v1/me", headers=headers).json()["key_id"] == identities[tenant_id]
 
 
 def test_another_tenants_identity_is_invisible(client: TestClient, admin: dict[str, str]) -> None:
@@ -594,7 +635,7 @@ def test_exchanges_are_rate_limited_per_address(client: TestClient, monkeypatch:
 
     responses = [aws_exchange(client, "nonsense") for _ in range(3)]
 
-    assert [response.status_code for response in responses] == [403, 403, 429]
+    assert [response.status_code for response in responses] == [401, 401, 429]
     assert int(responses[-1].headers["retry-after"]) >= 1
 
 
