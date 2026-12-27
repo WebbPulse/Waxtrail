@@ -89,6 +89,22 @@ override_resource {
   }
 }
 
+override_resource {
+  target          = module.api_certificate.aws_acm_certificate.this
+  override_during = plan
+  values = {
+    arn = "arn:aws:acm:us-west-2:123456789012:certificate/22222222-2222-2222-2222-222222222222"
+    domain_validation_options = [
+      {
+        domain_name           = "api.waxtrail.dev"
+        resource_record_name  = "_validation.api.waxtrail.dev."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_validation.acm-validations.aws."
+      },
+    ]
+  }
+}
+
 variables {
   aws_account_id            = "123456789012"
   checkpoint_retention_days = 1
@@ -106,6 +122,11 @@ run "production_serves_the_console_and_its_api_from_one_host" {
   assert {
     condition     = output.console_url == "https://app.waxtrail.dev"
     error_message = "Production must serve the console at app.waxtrail.dev and leave the apex for the landing page."
+  }
+
+  assert {
+    condition     = output.api_url == "https://api.waxtrail.dev"
+    error_message = "Production must serve the API at api.waxtrail.dev."
   }
 
   assert {
@@ -136,6 +157,16 @@ run "staging_puts_the_console_behind_the_gate" {
   }
 
   assert {
+    condition     = output.api_url == "https://api.staging.waxtrail.dev"
+    error_message = "Staging must serve the API at api.staging.waxtrail.dev."
+  }
+
+  assert {
+    condition     = local.workload_audience == "https://api.staging.waxtrail.dev"
+    error_message = "A workload must sign its proof for the environment's own API host."
+  }
+
+  assert {
     condition     = length(module.staging_access_gate) == 1 && module.staging_access_gate[0].cookie_domain == "staging.waxtrail.dev"
     error_message = "The staging console must sit behind the staging gate, whose cookie reaches the console host."
   }
@@ -150,7 +181,7 @@ run "staging_serves_no_console_before_its_zone_exists" {
   }
 
   assert {
-    condition     = length(module.console) == 0 && output.console_url == null
-    error_message = "Without a hosted zone there is no hostname or certificate, so no console may be planned."
+    condition     = length(module.console) == 0 && output.console_url == null && local.api_host == null
+    error_message = "Without a hosted zone there is no hostname or certificate, so neither a console nor an API hostname may be planned."
   }
 }

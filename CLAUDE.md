@@ -55,7 +55,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
   Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
   register in `waxtrail/wiring.py` (`webbpulse.composition`): `status`,
-  `events`, `identity`, `exports` and `api_keys`
+  `events`, `identity`, `exports`, `workloads` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
   `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
@@ -77,7 +77,13 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `POST /v1/api-keys/{key_id}/rotate` (the shared
   `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
   the caller's own tenant only, each change appended to the tenant's
-  `waxtrail` stream before it is made). API Gateway uses explicit route keys
+  `waxtrail` stream before it is made),
+  `POST`/`GET /v1/workload-identities` and
+  `DELETE /v1/workload-identities/{identity_id}` (Bearer API key with
+  `org:manage`: AWS roles and OIDC subjects the tenant trusts) and
+  `POST /v1/auth/token` (public, rate limited per address: trades a signed STS
+  request or an OIDC token for a 15-minute `wxt_` bearer token with the
+  identity's scopes; AWS proofs must be signed for `WORKLOAD_AUDIENCE`). API Gateway uses explicit route keys
   (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
   `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in

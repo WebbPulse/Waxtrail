@@ -122,6 +122,15 @@ export const ApiKeyPageSchema = z.object({
   next_cursor: z.string().nullish(),
 });
 
+/** Who the calling key is, and one page of the organizations it can read. */
+export const IdentityPageSchema = z.object({
+  key_id: z.string(),
+  name: z.string(),
+  scopes: z.array(z.string()),
+  organizations: z.array(z.string()),
+  next_cursor: z.string().nullish(),
+});
+
 /** A key at the one moment the API answers with its secret. */
 export const MintedKeySchema = ApiKeySchema.extend({ secret: z.string() });
 

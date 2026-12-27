@@ -89,6 +89,22 @@ override_resource {
   }
 }
 
+override_resource {
+  target          = module.api_certificate.aws_acm_certificate.this
+  override_during = plan
+  values = {
+    arn = "arn:aws:acm:us-west-2:123456789012:certificate/22222222-2222-2222-2222-222222222222"
+    domain_validation_options = [
+      {
+        domain_name           = "api.waxtrail.dev"
+        resource_record_name  = "_validation.api.waxtrail.dev."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_validation.acm-validations.aws."
+      },
+    ]
+  }
+}
+
 variables {
   aws_account_id            = "123456789012"
   checkpoint_retention_days = 1
@@ -114,13 +130,13 @@ run "staging_with_the_gate_on_creates_one_gate_on_the_staging_domain" {
   }
 
   assert {
-    condition     = module.api.route_authorizers["POST /v1/events"] == "NONE"
-    error_message = "POST /v1/events, tenant API-key ingest, must stay outside the gate and keep key auth only."
+    condition     = alltrue([for route_key in ["POST /v1/events", "POST /v1/auth/token"] : module.api.route_authorizers[route_key] == "NONE"])
+    error_message = "Tenant API-key ingest and the token exchange, which other services call, must stay outside the gate."
   }
 
   assert {
-    condition     = alltrue([for route_key, authorizer in module.api.route_authorizers : authorizer == null if route_key != "POST /v1/events"])
-    error_message = "Every route other than tenant API-key ingest must follow the gate's authorizer."
+    condition     = alltrue([for route_key, authorizer in module.api.route_authorizers : authorizer == null if !contains(["POST /v1/events", "POST /v1/auth/token"], route_key)])
+    error_message = "Every route other than tenant API-key ingest and the token exchange must follow the gate's authorizer."
   }
 
   assert {

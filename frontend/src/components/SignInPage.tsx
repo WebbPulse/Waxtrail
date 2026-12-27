@@ -1,34 +1,32 @@
 /**
- * Sign-in with an API key. The API has no user accounts yet, so a key and an
- * organization ID are what identifies a reader.
+ * Sign-in with an API key. The API has no user accounts yet, so a key is what
+ * identifies a reader.
  */
 
 import { Button, Field, Input } from '@webbpulse/ui';
 import { useState, type FormEvent } from 'react';
 
 import { explain, hasStatus } from '../api/errors';
-import type { Credentials } from '../session';
 
 /** Props of {@link SignInPage}. */
 export interface SignInPageProps {
-  /** Tries the credentials; rejects when the API refuses them. */
-  onSignIn: (credentials: Credentials) => Promise<void>;
+  /** Tries the key; rejects when the API refuses it. */
+  onSignIn: (apiKey: string) => Promise<void>;
 }
 
 /**
- * Asks for an API key and an organization and tries them against the API.
+ * Asks for an API key and tries it against the API.
  *
  * @param props - The sign-in handler.
  * @returns The page.
  */
 export function SignInPage({ onSignIn }: SignInPageProps) {
   const [apiKey, setApiKey] = useState('');
-  const [organizationId, setOrganizationId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   /**
-   * Tries the typed credentials.
+   * Tries the typed key.
    *
    * @param event - The form's submit event.
    */
@@ -37,7 +35,7 @@ export function SignInPage({ onSignIn }: SignInPageProps) {
     setBusy(true);
     setError(null);
     try {
-      await onSignIn({ apiKey: apiKey.trim(), organizationId: organizationId.trim() });
+      await onSignIn(apiKey.trim());
     } catch (failure) {
       setBusy(false);
       setError(
@@ -70,20 +68,6 @@ export function SignInPage({ onSignIn }: SignInPageProps) {
             value={apiKey}
             onChange={(event) => {
               setApiKey(event.target.value);
-            }}
-          />
-        )}
-      </Field>
-      <Field label="Organization ID" required hint="The organization_id your events are sent with.">
-        {(control) => (
-          <Input
-            {...control}
-            required
-            autoComplete="off"
-            spellCheck={false}
-            value={organizationId}
-            onChange={(event) => {
-              setOrganizationId(event.target.value);
             }}
           />
         )}

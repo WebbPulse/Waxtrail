@@ -129,15 +129,18 @@ module "api_lambda" {
   memory_size = 1024
   timeout     = 15
 
-  environment_variables = {
-    ENVIRONMENT           = var.environment
-    SERVICE_NAME          = "waxtrail-api"
-    DYNAMODB_TABLE_PREFIX = local.prefix
-    TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
-    CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
-    EXPORT_BUCKET         = aws_s3_bucket.exports.id
-    EXPORT_FUNCTION_NAME  = module.export_lambda.function_name
-  }
+  environment_variables = merge(
+    {
+      ENVIRONMENT           = var.environment
+      SERVICE_NAME          = "waxtrail-api"
+      DYNAMODB_TABLE_PREFIX = local.prefix
+      TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
+      CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
+      EXPORT_BUCKET         = aws_s3_bucket.exports.id
+      EXPORT_FUNCTION_NAME  = module.export_lambda.function_name
+    },
+    local.workload_audience == null ? {} : { WORKLOAD_AUDIENCE = local.workload_audience },
+  )
 
   api_role = {
     inline_policies = {

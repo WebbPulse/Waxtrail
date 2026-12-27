@@ -108,7 +108,7 @@ module "github_actions_role" {
     {
       sid       = "SmokeInvokeApi"
       actions   = ["lambda:InvokeFunction"]
-      resources = [module.api_lambda.alias_arn]
+      resources = [var.environment == "staging" ? "${module.api_lambda.function_arn}:*" : module.api_lambda.alias_arn]
     },
   ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_isolation_statements, local.github_actions_lambda_artifact_statements)
 

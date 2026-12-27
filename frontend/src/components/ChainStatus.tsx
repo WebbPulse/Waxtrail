@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { explain, hasStatus } from '../api/errors';
 import type { Verification } from '../api/schemas';
-import { useSession } from '../session';
+import { useOrganizationId, useSession } from '../session';
 import { FAILED_NEXT_STEP } from '../viewer/ChainCheck';
 import { formatInstant, formatNumber, type TimeZoneChoice } from '../viewer/format';
 import { Mark } from '../viewer/Mark';
@@ -87,7 +87,8 @@ export interface ChainStatusProps {
  * @returns The status strip.
  */
 export function ChainStatus({ zone }: ChainStatusProps) {
-  const { api, id, organizationId } = useSession();
+  const { api, id } = useSession();
+  const organizationId = useOrganizationId();
   const [check, setCheck] = useState<FullCheck>({ status: 'idle' });
   const running = useRef<AbortController | null>(null);
   const head = usePolledQuery<Verification>(
