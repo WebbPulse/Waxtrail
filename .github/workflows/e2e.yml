@@ -50,6 +50,10 @@ jobs:
     with:
       sha: ${{ inputs.sha }}
       deploy-workflows: "Deploy Backend"
+      backend-deploy-workflow: "Deploy Backend"
+      health-path: /health
+      enforce-deploy-sha: true
+      page-budget-opt-out-reason: "API-only service: the suite loads no pages."
       working-directory: backend
       install-command: uv sync --locked --group e2e
       pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts=' || '-o addopts= -n auto --dist loadgroup' }}
