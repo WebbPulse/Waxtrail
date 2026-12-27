@@ -105,6 +105,8 @@ run "api_routes_every_served_endpoint_explicitly" {
       "GET /",
       "POST /v1/events",
       "GET /v1/events",
+      "GET /v1/events/{seq}",
+      "GET /v1/me",
       "GET /v1/verify",
       "GET /v1/streams/{organization_id}/proof",
       "POST /v1/exports",

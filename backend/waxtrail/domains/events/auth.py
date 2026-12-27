@@ -34,11 +34,13 @@ class Principal:
     Attributes:
         tenant_id: The tenant the credential belongs to.
         key_id: The credential's revoke handle, for logs.
+        name: The credential's display name, empty when it was minted without one.
         scopes: The scopes the credential carries.
     """
 
     tenant_id: str
     key_id: str
+    name: str
     scopes: frozenset[str]
 
 
@@ -74,7 +76,12 @@ def authenticate(
             detail=unauthenticated(),
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return Principal(tenant_id=record.tenant_id, key_id=record.revoke_handle, scopes=frozenset(record.scopes))
+    return Principal(
+        tenant_id=record.tenant_id,
+        key_id=record.revoke_handle,
+        name=record.name,
+        scopes=frozenset(record.scopes),
+    )
 
 
 def require_write(principal: Annotated[Principal, Depends(authenticate)]) -> Principal:

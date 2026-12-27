@@ -4,8 +4,10 @@
 
 import type { ApiClient, PagedResponse, PageFetcher } from '@webbpulse/api-client';
 
+import { hasStatus } from './errors';
 import {
   ApiKeyPageSchema,
+  AuditEventSchema,
   EventPageSchema,
   MintedKeySchema,
   VerificationSchema,
@@ -57,6 +59,12 @@ export interface WaxtrailApi {
     cursor?: string,
     signal?: AbortSignal,
   ) => Promise<PagedResponse<AuditEvent>>;
+  /** Reads one event by its sequence, or null when the organization has none there. */
+  readEvent: (
+    organizationId: string,
+    seq: number,
+    signal?: AbortSignal,
+  ) => Promise<AuditEvent | null>;
   /** Recomputes the hash chain from one sequence to another, one page at a time. */
   verify: (
     organizationId: string,
@@ -103,6 +111,21 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         total: null,
         total_is_lower_bound: false,
       };
+    },
+    readEvent: async (organizationId, seq, signal) => {
+      try {
+        const { data } = await client.get(`/v1/events/${String(seq)}`, {
+          query: { organization_id: organizationId },
+          ...(signal ? { signal } : {}),
+          parse: AuditEventSchema,
+        });
+        return data;
+      } catch (error) {
+        if (hasStatus(error, 404)) {
+          return null;
+        }
+        throw error;
+      }
     },
     verify: async (organizationId, range, signal) => {
       const { data } = await client.get('/v1/verify', {

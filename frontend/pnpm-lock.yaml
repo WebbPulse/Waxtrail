@@ -185,6 +185,15 @@ importers:
 
   .:
     dependencies:
+      '@fontsource-variable/instrument-sans':
+        specifier: 6.0.0
+        version: 6.0.0
+      '@fontsource-variable/jetbrains-mono':
+        specifier: 6.0.0
+        version: 6.0.0
+      '@fontsource/libre-caslon-text':
+        specifier: 6.0.0
+        version: 6.0.0
       '@webbpulse/api-client':
         specifier: 0.36.2
         version: 0.36.2(react@19.3.1)
@@ -443,6 +452,15 @@ packages:
 
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
+
+  '@fontsource-variable/instrument-sans@6.0.0':
+    resolution: {integrity: sha512-UJWJYFz3JCywONO20dGkJZKIUUgQqQ0RmjMrI57pbz+YbujPUWU1bwyvLo+/mNy/e0Hi6H7qJwVdtkD0zrQn2A==}
+
+  '@fontsource-variable/jetbrains-mono@6.0.0':
+    resolution: {integrity: sha512-AT+eaG6UbSPcSRfaavnNI7qQMYWUW8lZEOM88VXM5LnTjCyIcLEkQvq8SK2/tvMpSUnBB3m40Ac6WoqhVR4eXg==}
+
+  '@fontsource/libre-caslon-text@6.0.0':
+    resolution: {integrity: sha512-3bXdicA1WnzTEJDydlB6RjCJW8yJZZk7JxVXBes9YozjOZOGbyZ5Fe8DaP2YdPIUfaIPnNrKvjHjs3MsaQ+DBA==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2341,6 +2359,12 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
 
   '@floating-ui/utils@0.2.13': {}
+
+  '@fontsource-variable/instrument-sans@6.0.0': {}
+
+  '@fontsource-variable/jetbrains-mono@6.0.0': {}
+
+  '@fontsource/libre-caslon-text@6.0.0': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

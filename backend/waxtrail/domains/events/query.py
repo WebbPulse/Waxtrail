@@ -40,6 +40,7 @@ from waxtrail.domains.events.store import (
     action_partition,
     actor_partition,
     event_bindings,
+    event_sk,
     iso,
     open_record,
     organization_partition,
@@ -290,7 +291,7 @@ def _position(item: Mapping[str, object]) -> int:
 
 
 class EventQuery:
-    """Lists an organization's events through the query indexes."""
+    """Lists an organization's events through the query indexes, or reads one by its sequence."""
 
     def __init__(
         self,
@@ -341,6 +342,27 @@ class EventQuery:
         events = self._events(tenant_id, filters.organization_id, entries)
         sealed = None if next_key is None else self._seal_cursor(tenant_id, filters, chosen, fingerprint, next_key)
         return EventPage(events=events, cursor=sealed)
+
+    def read_event(self, tenant_id: str, organization_id: str, seq: int) -> dict[str, JsonValue] | None:
+        """Read one event by its position in an organization's stream.
+
+        Args:
+            tenant_id: The caller's tenant; no other tenant's events can be read.
+            organization_id: The organization whose stream holds the event.
+            seq: The event's sequence.
+
+        Returns:
+            The opened record, or None when the stream has no event at that sequence.
+
+        Raises:
+            OrgShredded: When the tenant was shredded.
+            UnreadableEventError: When the event fails its integrity check.
+        """
+        pk = stream_pk(tenant_id, organization_id)
+        item = self._repo.get({"PK": pk, "SK": event_sk(seq)}, consistent=True)
+        if item is None:
+            return None
+        return self._open(pk, item, self._keyring.opener(tenant_id, purpose=EVENT_PURPOSE))
 
     def _entries(
         self, chosen: _Plan, limit: int, start: dict[str, str] | None

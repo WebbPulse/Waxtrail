@@ -138,9 +138,9 @@ function watchListEnd(): () => void {
   };
 }
 
-/** Every element the page paints as passed. */
+/** Every element the page paints as passed, wax seals included. */
 function passedMarks(): NodeListOf<Element> {
-  return document.querySelectorAll("[data-result='passed']");
+  return document.querySelectorAll("[data-result='passed'], [data-seal='pressed']");
 }
 
 afterEach(() => {
@@ -247,9 +247,58 @@ describe('events', () => {
     expect(passedMarks()).toHaveLength(0);
   });
 
-  it('says so when a linked event is not in the list', async () => {
+  it('says so when a linked event does not exist', async () => {
     openConsole({ api: { total: 9 }, path: '/events?event=700' });
-    await screen.findByText('Event 700 is not in this list');
+    await screen.findByText('Event 700 not found');
+  });
+
+  it.each(['abc', '0', '-3', '1.5', ''])('reads nothing for the event "%s"', async (seq) => {
+    const fetch = openConsole({ api: { total: 9 }, path: `/events?event=${seq}` });
+    await screen.findByText('Event not found');
+    await screen.findAllByRole('listitem');
+    const paths = fetch.mock.calls.map(([input, init]) => new URL(new Request(input, init).url));
+    expect(paths.filter(({ pathname }) => pathname.startsWith('/v1/events/'))).toHaveLength(0);
+  });
+
+  it('opens a linked event that is older than the loaded page', async () => {
+    openConsole({ path: '/events?event=3' });
+    const panel = await screen.findByRole('complementary', { name: 'Open event' });
+    await within(panel).findByText('Event 3');
+    expect(document.querySelector("[data-seq='3']")).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Check this event' }));
+    await within(panel).findByText('Hash check passed');
+  });
+
+  it('opens a linked event that the filters hide', async () => {
+    openConsole({ api: { total: 9 }, path: '/events?action=no.such.action&event=4' });
+    await screen.findByText('Event 4');
+    await screen.findByText('No matching events');
+  });
+
+  it('explains a linked event that could not be read, and reads it on retry', async () => {
+    let refuse = true;
+    openConsole({
+      path: '/events?event=3',
+      wrap: (sample) => (input, init) =>
+        refuse && new Request(input, init).url.includes('/v1/events/3')
+          ? Promise.resolve(Response.json({ detail: 'This key cannot read.' }, { status: 403 }))
+          : sample(input, init),
+    });
+    await screen.findByText('This key cannot read.');
+    expect(screen.queryByText(/not found/)).toBeNull();
+    refuse = false;
+    fireEvent.click(screen.getByRole('button', { name: /retry|try again/i }));
+    await screen.findByText('Event 3');
+  });
+
+  it('copies a link to the event without the filters or the key', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    openConsole({ api: { total: 9 }, path: '/events?action=no.such.action&event=4' });
+    fireEvent.click(await screen.findByRole('button', { name: /Copy link/ }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/events?event=4`);
+    });
   });
 });
 
@@ -328,6 +377,7 @@ describe('checking one event', () => {
     });
     const panel = await openNewest();
     expect(within(panel).getByText('Not checked yet.')).toBeTruthy();
+    expect(panel.querySelector("[data-seal='sketched']")).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Check this event' }));
     await waitFor(() => {
       expect(panel.querySelector("[data-result='checking']")).toBeTruthy();
@@ -337,6 +387,7 @@ describe('checking one event', () => {
       answer();
     });
     await within(panel).findByText('Hash check passed');
+    expect(panel.querySelector("[data-seal='pressed']")).toBeTruthy();
     expect(
       within(panel).getByText(
         "Your browser recomputed this event's hash from the record shown here, and it matches. The Waxtrail server confirmed its link to event 8.",
@@ -352,6 +403,7 @@ describe('checking one event', () => {
       within(panel).getByText(/Your browser recomputed this event's hash.*does not match/),
     ).toBeTruthy();
     expect(within(panel).getByText(/compare it with your own logs/)).toBeTruthy();
+    expect(panel.querySelector("[data-seal='cracked']")).toBeTruthy();
     expect(passedMarks()).toHaveLength(0);
   });
 
