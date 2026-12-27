@@ -174,9 +174,8 @@ pre {
 }
 
 .wt-status[data-result='failed'] {
-  border-color: var(--wt-broken);
-  background: var(--wt-broken);
-  color: var(--wt-broken-ink);
+  border-color: var(--wp-color-destructive);
+  box-shadow: inset 3px 0 0 var(--wp-color-destructive);
 }
 
 .wt-status[data-result='passed'] .wt-verdict {
@@ -185,18 +184,11 @@ pre {
 
 .wt-status[data-result='failed'] .wt-verdict {
   max-width: 70ch;
-  color: inherit;
+  color: var(--wp-color-foreground);
 }
 
-.wt-seal-well {
-  display: grid;
-  width: 4rem;
-  height: 4rem;
-  flex: none;
-  border-radius: var(--wp-radius-md);
-  margin-right: 0.25rem;
-  background: var(--wt-broken-well);
-  place-items: center;
+.wt-status[data-result='failed'] .wt-mark {
+  color: var(--wp-color-destructive);
 }
 
 .wt-status > button {
@@ -485,9 +477,45 @@ pre {
   gap: 0.5rem;
 }
 
-.wt-impression .wt-links > div {
-  gap: 0;
-  grid-template-columns: minmax(0, 1fr);
+.wt-compare {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.wt-compare dl > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+
+.wt-compare dl > div + div {
+  margin-top: 0.5rem;
+}
+
+.wt-compare dd {
+  display: contents;
+}
+
+.wt-compare code {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  color: var(--wp-color-muted-foreground);
+  line-height: 1.6;
+}
+
+.wt-compare code > span {
+  display: block;
+}
+
+.wt-compare b {
+  color: var(--wp-color-foreground);
+  font-weight: inherit;
+}
+
+.wt-compare mark {
+  border-radius: var(--wp-radius-sm);
+  background: var(--wp-color-destructive);
+  color: var(--wp-color-destructive-foreground);
 }
 
 .wt-chain-verdict {

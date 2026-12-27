@@ -177,9 +177,7 @@ export function ChainStatus({ zone }: ChainStatusProps) {
         {'message' in check ? (
           <>
             {check.status === 'failed' && check.brokenHash ? (
-              <span className="wt-seal-well">
-                <Seal hash={check.brokenHash} size={56} state="cracked" />
-              </span>
+              <Seal hash={check.brokenHash} size={56} state="cracked" />
             ) : null}
             <Mark result={check.status} />
             <span>{check.message}</span>

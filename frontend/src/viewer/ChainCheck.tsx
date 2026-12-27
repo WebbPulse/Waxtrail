@@ -8,6 +8,7 @@ import { Button, LoadError } from '@webbpulse/ui';
 import type { AuditEvent, Verification } from '../api/schemas';
 import { formatInstant, formatNumber, type TimeZoneChoice } from './format';
 import { GENESIS_HASH } from './hash';
+import { HashComparison } from './HashComparison';
 import { HashValue } from './HashValue';
 import { Mark, type CheckResult } from './Mark';
 import { Seal, type SealState } from './Seal';
@@ -103,6 +104,8 @@ const TITLES: Record<CheckResult, string> = {
 interface OutcomeProps extends Finding {
   /** The hash the browser computed, shown when the check failed. */
   recomputed: string;
+  /** The hash recorded with the event. */
+  found: string;
   /** The server's answer. */
   verification: Verification;
   /** The zone times are written in. */
@@ -115,7 +118,7 @@ interface OutcomeProps extends Finding {
  * @param props - The finding and what it rests on.
  * @returns The outcome.
  */
-function Outcome({ result, why, recomputed, verification, zone }: OutcomeProps) {
+function Outcome({ result, why, recomputed, found, verification, zone }: OutcomeProps) {
   const { broken_link: broken, checkpoint } = verification;
   const expected = broken?.expected_hash ?? recomputed;
   return (
@@ -127,22 +130,7 @@ function Outcome({ result, why, recomputed, verification, zone }: OutcomeProps) 
       <p className="wt-chain-why">{why}</p>
       {result === 'failed' ? (
         <>
-          <dl className="wt-links">
-            <div>
-              <dt>Expected hash</dt>
-              <dd>
-                <HashValue hash={expected} subject="the expected hash" />
-              </dd>
-            </div>
-            {broken?.actual_hash ? (
-              <div>
-                <dt>Found hash</dt>
-                <dd>
-                  <HashValue hash={broken.actual_hash} subject="the found hash" />
-                </dd>
-              </div>
-            ) : null}
-          </dl>
+          <HashComparison expected={expected} found={broken?.actual_hash ?? found} />
           <p>{FAILED_NEXT_STEP}</p>
         </>
       ) : null}
@@ -189,6 +177,7 @@ export function ChainCheck({ event, state, onCheck, zone }: ChainCheckProps) {
             <Outcome
               {...finding}
               recomputed={state.recomputed}
+              found={event.hash}
               verification={state.verification}
               zone={zone}
             />
