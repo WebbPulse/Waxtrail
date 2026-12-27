@@ -29,17 +29,30 @@ export const FILTER_LABELS: Readonly<Record<FilterParam, string>> = {
 };
 
 /**
+ * Tells whether the address names a target ID without its type. The API needs
+ * both, so that ID filters nothing.
+ *
+ * @param params - The address's search parameters.
+ * @returns True when the target ID stands alone.
+ */
+export function hasLoneTargetId(params: URLSearchParams): boolean {
+  return (
+    (params.get('target_id') ?? '').trim() !== '' && (params.get('target_type') ?? '').trim() === ''
+  );
+}
+
+/**
  * Reads the filters from the address.
  *
  * @param params - The address's search parameters.
- * @returns Every filter, empty when unset.
+ * @returns Every filter that applies, empty when unset or when it is a target ID alone.
  */
 export function readFilters(params: URLSearchParams): FilterValues {
   return {
     actor: params.get('actor') ?? '',
     action: params.get('action') ?? '',
     target_type: params.get('target_type') ?? '',
-    target_id: params.get('target_id') ?? '',
+    target_id: hasLoneTargetId(params) ? '' : (params.get('target_id') ?? ''),
     from: toInstant(params.get('from') ?? '', 'local'),
     to: toInstant(params.get('to') ?? '', 'local'),
   };

@@ -137,7 +137,8 @@ pre {
   gap: 0.25rem 0.75rem;
 }
 
-.wt-match-count {
+.wt-match-count,
+.wt-filter-note {
   color: var(--wp-color-muted-foreground);
 }
 
