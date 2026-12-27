@@ -1,6 +1,6 @@
 """The console on staging, driven in a real browser as a dedicated test tenant.
 
-A test tenant signs in with its own API key, sees its seeded event, opens it and checks the
+A test tenant signs in with an API key that can only read events, sees its seeded event, opens it and checks the
 whole chain. The browser context refuses every write to the API, keeps no trace and saves no
 screenshot, so the key reaches neither the events table nor an artifact. Production has no
 test tenant and skips these cases.
@@ -27,7 +27,7 @@ from e2e.console_page import (
     is_console_api_call,
     refuse_writes,
 )
-from e2e.isolation_tenants import TENANT_PARAMETERS
+from e2e.isolation_tenants import READER_PARAMETER
 from e2e.tenant_credentials import read_credential, ssm_prefix
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ UNKNOWN_KEY: Final = SecretStr("not-a-waxtrail-key")
 
 @pytest.fixture(scope="session")
 def reader_key(boto3_session: boto3.session.Session) -> SecretStr:
-    """The API key of the test tenant that reads the console, or skip outside staging.
+    """A test tenant's key that can only read events, or skip outside staging.
 
     Args:
         boto3_session: The plugin's boto3 session, under the e2e role.
@@ -59,7 +59,7 @@ def reader_key(boto3_session: boto3.session.Session) -> SecretStr:
         The key.
     """
     prefix = ssm_prefix()
-    return read_credential(boto3_session.client("ssm"), f"{prefix}/{TENANT_PARAMETERS[0]}").api_key
+    return read_credential(boto3_session.client("ssm"), f"{prefix}/{READER_PARAMETER}").api_key
 
 
 @pytest.fixture

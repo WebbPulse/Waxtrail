@@ -24,7 +24,7 @@ class TenantCredential(BaseModel):
 
     Attributes:
         tenant_id: The tenant the key belongs to, a canonical ULID.
-        api_key: The tenant's admin API key.
+        api_key: One of the tenant's API keys.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

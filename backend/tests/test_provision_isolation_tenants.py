@@ -17,7 +17,7 @@ from e2e.isolation_tenants import (
     record_own_values_once,
     seed_event,
 )
-from scripts.provision_isolation_tenants import ADMIN_SCOPES, provision
+from scripts.provision_isolation_tenants import ADMIN_SCOPES, READER_SCOPES, provision, provision_reader
 from waxtrail.db import repository
 from waxtrail.settings import get_settings
 
@@ -150,7 +150,54 @@ def test_a_failed_run_leaves_no_live_key(
 
     assert len(revoked) == 1
     record = store.get(revoked[0])
-    assert record is None or record.revoked_at is not None
+    assert record is None or record.is_revoked
+
+
+def test_a_reader_key_opens_the_tenants_events_and_can_do_nothing_else(
+    client: TestClient, store: DynamoApiKeyStore
+) -> None:
+    """The browser cases' key reads what the console asks for, and is refused writes and key management."""
+    parameters = MemoryParameters()
+    tenant_id = provision(NAME, parameters, store, cast("httpx.Client", client))
+    assert tenant_id is not None
+    reader = f"{NAME}-reader"
+
+    assert provision_reader(reader, tenant_id, parameters, store) is True
+    assert provision_reader(reader, tenant_id, parameters, store) is False
+
+    credential: dict[str, Any] = json.loads(parameters.values[reader])
+    assert credential["tenant_id"] == tenant_id
+    client.headers["Authorization"] = f"Bearer {credential['api_key']}"
+    query = {"organization_id": ORGANIZATION_ID}
+    assert client.get("/v1/me").json()["scopes"] == list(READER_SCOPES)
+    for path in ("/v1/events", "/v1/events/1", "/v1/facets", "/v1/verify", "/v1/verify-runs"):
+        assert client.get(path, params=query).status_code == 200, path
+    assert client.post("/v1/events", json={"events": [seed_event(tenant_id)]}).status_code == 403
+    assert client.get("/v1/api-keys").status_code == 403
+
+
+def test_a_reader_key_is_only_for_a_provisioned_tenant(store: DynamoApiKeyStore) -> None:
+    """A mistyped tenant id creates neither a key nor a parameter."""
+    parameters = MemoryParameters()
+    tenant_id = str(new_org_id())
+
+    with pytest.raises(ValueError, match="holds no live key"):
+        provision_reader(NAME, tenant_id, parameters, store)
+
+    assert parameters.values == {}
+    assert store.list_for_tenant(tenant_id) == []
+
+
+def test_a_reader_key_that_cannot_be_stored_is_revoked(client: TestClient, store: DynamoApiKeyStore) -> None:
+    """When the credential cannot be stored, only the tenant's own key stays live."""
+    tenant_id = provision(NAME, MemoryParameters(), store, cast("httpx.Client", client))
+    assert tenant_id is not None
+
+    with pytest.raises(PermissionError):
+        provision_reader(f"{NAME}-reader", tenant_id, MemoryParameters(writable=False), store)
+
+    live = [record for record in store.list_for_tenant(tenant_id) if not record.is_revoked]
+    assert [set(record.scopes) for record in live] == [set(ADMIN_SCOPES)]
 
 
 def test_a_tenant_seeded_before_it_had_values_of_its_own_is_seeded_once(

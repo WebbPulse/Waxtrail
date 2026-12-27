@@ -4,6 +4,9 @@ Each tenant gets an admin API key, one event recorded through the API under the 
 the suite reads, and a SecureString parameter holding its id and key. A tenant whose parameter
 already exists is left alone, so the script is safe to rerun. No key is ever printed. It
 only targets staging: production has no test tenants, because its events can never be deleted.
+
+With `--reader-tenant-id` it also gives that tenant a second key, which can only read events,
+for the browser cases to sign in with.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from webbpulse.tenancy.core import new_org_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from e2e.isolation_tenants import STAGING_SSM_PREFIX, TENANT_PARAMETERS, seed_event
+from e2e.isolation_tenants import READER_PARAMETER, STAGING_SSM_PREFIX, TENANT_PARAMETERS, seed_event
 
 if TYPE_CHECKING:
     from webbpulse.identity.api_keys import ApiKeyStore
@@ -33,6 +36,9 @@ TABLE_PREFIX: Final = "waxtrail-staging"
 
 ADMIN_SCOPES: Final = ("org:manage", "events:read", "events:write")
 """The scopes of a test tenant's key: every scope the suite's reads and the seed event need."""
+
+READER_SCOPES: Final = ("events:read",)
+"""The only scope of the key the browser cases sign in with."""
 
 
 class Parameters(Protocol):
@@ -92,7 +98,7 @@ class SsmParameters:
         self._client.put_parameter(
             Name=name,
             Value=value,
-            Description="Admin API key of a Waxtrail isolation test tenant, read by the staging e2e run.",
+            Description="API key of a Waxtrail isolation test tenant, read by the staging e2e run.",
             Type="SecureString",
             Overwrite=False,
         )
@@ -153,11 +159,50 @@ def provision(name: str, parameters: Parameters, store: ApiKeyStore, api: httpx.
     return tenant_id
 
 
+def provision_reader(name: str, tenant_id: str, parameters: Parameters, store: ApiKeyStore) -> bool:
+    """Give an existing test tenant a key that can only read events, unless its parameter exists.
+
+    The key is revoked again when it cannot be stored, so a failed run leaves no live key.
+
+    Args:
+        name: The key's full parameter name.
+        tenant_id: The tenant, which must already hold a live key.
+        parameters: The parameter store.
+        store: The API key store.
+
+    Returns:
+        True when the key was created now.
+
+    Raises:
+        ValueError: When the tenant holds no live key, so the id is not a provisioned tenant's.
+    """
+    if parameters.exists(name):
+        return False
+    if all(record.is_revoked for record in store.list_for_tenant(tenant_id)):
+        message = f"Tenant {tenant_id} holds no live key, so it is not a provisioned test tenant"
+        raise ValueError(message)
+    minted = mint(
+        user_id=f"svc-{tenant_id}",
+        tenant_id=tenant_id,
+        name="console-e2e-reader",
+        scopes=READER_SCOPES,
+        kind="service",
+        store=store,
+    )
+    try:
+        parameters.create(name, json.dumps({"tenant_id": tenant_id, "api_key": minted.plaintext}))
+    except BaseException:
+        store.revoke(minted.record.key_hash)
+        raise
+    return True
+
+
 def main() -> None:
     """Provision every missing test tenant in staging and report each one's id."""
     parser = argparse.ArgumentParser(description="Provision the staging isolation test tenants")
     parser.add_argument("--api-url", required=True, help="The staging API's base URL")
     parser.add_argument("--region", default="us-west-2")
+    parser.add_argument("--reader-tenant-id", help="The tenant to give a read-only key for the browser cases")
     arguments = parser.parse_args()
     parameters = SsmParameters(boto3.session.Session(region_name=arguments.region))
     store = DynamoApiKeyStore(Repository(API_KEYS_TABLE, prefix=TABLE_PREFIX, region_name=arguments.region))
@@ -166,6 +211,10 @@ def main() -> None:
             name = f"{STAGING_SSM_PREFIX}/{parameter}"
             tenant_id = provision(name, parameters, store, api)
             sys.stdout.write(f"{name}: {f'created tenant {tenant_id}' if tenant_id else 'already provisioned'}\n")
+    if arguments.reader_tenant_id:
+        name = f"{STAGING_SSM_PREFIX}/{READER_PARAMETER}"
+        created = provision_reader(name, arguments.reader_tenant_id, parameters, store)
+        sys.stdout.write(f"{name}: {'created' if created else 'already provisioned'}\n")
 
 
 if __name__ == "__main__":
