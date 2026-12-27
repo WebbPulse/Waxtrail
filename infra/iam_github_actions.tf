@@ -16,6 +16,16 @@ locals {
 }
 
 locals {
+  github_actions_isolation_statements = [
+    for account_id in var.environment == "staging" ? [data.aws_caller_identity.current.account_id] : [] : {
+      sid       = "E2EReadIsolationTenants"
+      actions   = ["ssm:GetParameter"]
+      resources = ["arn:aws:ssm:${var.aws_region}:${account_id}:parameter/${local.prefix}/e2e-isolation/*"]
+    }
+  ]
+}
+
+locals {
   artifacts_account_id = "432410731887"
 
   codeartifact_domain_arn = "arn:aws:codeartifact:${var.aws_region}:${local.artifacts_account_id}:domain/webbpulse"
@@ -100,7 +110,7 @@ module "github_actions_role" {
       actions   = ["lambda:InvokeFunction"]
       resources = [module.api_lambda.alias_arn]
     },
-  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_lambda_artifact_statements)
+  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_isolation_statements, local.github_actions_lambda_artifact_statements)
 }
 
 module "github_actions_ci_role" {

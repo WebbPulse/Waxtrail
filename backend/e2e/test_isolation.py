@@ -1,11 +1,11 @@
 """Cross-tenant isolation against the deployed API, as two dedicated test tenants.
 
-Waxtrail has no sign-in: a tenant is whoever holds one of its API keys. Each stage that runs
-this suite keeps two dedicated test tenants, each with an admin key (`org:manage`,
-`events:read`, `events:write`) stored as a SecureString JSON object `{"tenant_id": ...,
-"api_key": ...}` at `<E2E_ISOLATION_SSM_PREFIX>/tenant-a` and `.../tenant-b`, and each with at
-least one event already recorded under the organization `isolation-e2e`. Without the prefix
-the suite skips, naming what to provision.
+Waxtrail has no sign-in: a tenant is whoever holds one of its API keys. Staging keeps two
+dedicated test tenants, each with an admin key (`org:manage`, `events:read`, `events:write`)
+stored as a SecureString JSON object `{"tenant_id": ..., "api_key": ...}` under
+`/waxtrail-staging/e2e-isolation`, and each with at least one event already recorded under the
+organization `isolation-e2e`. `scripts/provision_isolation_tenants.py` creates them. On staging
+a missing tenant fails the suite; production has no test tenants and skips it.
 
 The probes only read, because the stages run read-only and Waxtrail's events can never be
 deleted: each tenant lists, verifies and lists keys with the other tenant's organization and
@@ -27,6 +27,8 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from webbpulse.e2e.isolation import IsolationCase, SeededResource, Tenant, assert_isolated, run_isolation
 from webbpulse.tenancy.core import Org, parse_org_id
 
+from e2e.isolation_tenants import ORGANIZATION_ID, STAGING_SSM_PREFIX, TENANT_PARAMETERS
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -34,25 +36,13 @@ if TYPE_CHECKING:
     import httpx
     from webbpulse.e2e.client import E2EClient
 
-PREFIX_VARIABLE: Final = "E2E_ISOLATION_SSM_PREFIX"
-"""The variable naming the SSM path that holds the two test tenants' credentials."""
-
-TENANT_PARAMETERS: Final = ("tenant-a", "tenant-b")
-"""The parameter names under the prefix, one per test tenant."""
-
-ORGANIZATION_ID: Final = "isolation-e2e"
-"""The organization both test tenants record their seed events under."""
-
 ORGANIZATION_QUERY: Final = {"organization_id": ORGANIZATION_ID}
 """The required query of the event list and verify routes."""
 
-NOT_PROVISIONED_REASON: Final = (
-    f"{PREFIX_VARIABLE} is unset, so this environment has no isolation test tenants. Provision two "
-    "tenants with an admin API key each, store them as SecureString JSON "
-    '{"tenant_id": ..., "api_key": ...} at <prefix>/tenant-a and <prefix>/tenant-b, record one '
-    f"event per tenant under organization {ORGANIZATION_ID!r}, and set {PREFIX_VARIABLE} (AUDIT-46)."
+STAGING_ONLY_REASON: Final = (
+    "Only staging has isolation test tenants: production's events can never be deleted, so nothing is seeded there."
 )
-"""Why the suite skips when no test tenants are provisioned."""
+"""Why the suite skips anywhere but staging."""
 
 
 class TenantCredential(BaseModel):
@@ -99,15 +89,14 @@ class ProbeTenant:
 
 
 def ssm_prefix() -> str:
-    """Return the SSM path of the test tenants' credentials, or skip when there is none.
+    """Return the SSM path of the test tenants' credentials, or skip outside staging.
 
     Returns:
         The prefix, without a trailing slash.
     """
-    prefix = os.environ.get(PREFIX_VARIABLE, "").strip().rstrip("/")
-    if not prefix:
-        pytest.skip(NOT_PROVISIONED_REASON)
-    return prefix
+    if os.environ.get("E2E_ENVIRONMENT", "").strip().lower() != "staging":
+        pytest.skip(STAGING_ONLY_REASON)
+    return STAGING_SSM_PREFIX
 
 
 def read_credential(ssm: SsmReader, name: str) -> TenantCredential:
