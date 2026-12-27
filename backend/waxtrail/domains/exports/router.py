@@ -219,6 +219,9 @@ def create_export(
 ) -> ExportResponse:
     """Start an export of one organization's events, newest first, narrowed by any of the filters.
 
+    CSV values are written exactly as they were ingested. A spreadsheet can run a value that starts
+    with `=`, `+`, `-` or `@` as a formula, so treat a CSV opened in one as untrusted input.
+
     Args:
         request: The filters and the file format.
         store: The export store.
