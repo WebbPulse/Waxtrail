@@ -137,7 +137,7 @@ jobs:
             fi
             aws lambda update-function-code --function-name "$FUNCTION_NAME" \
               --s3-bucket "$BUCKET" --s3-key "$KEY" "${VERSION_ARGS[@]}" > /dev/null
-            aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
+            aws lambda wait function-updated --function-name "$FUNCTION_NAME"
             echo "${FUNCTION_NAME} -> s3://${BUCKET}/${KEY}"
             {
               echo ""
