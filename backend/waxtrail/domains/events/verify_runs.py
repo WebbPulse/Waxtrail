@@ -8,13 +8,16 @@ that dies or is abandoned stays `unfinished` and is never mistaken for a pass.
 A run that ends is appended to the tenant's own `waxtrail` stream before its row says so,
 like the API key events, so the evidence is itself chained, sealed and checkpointed. The row
 settles the result before the append, so a retry records that result rather than a new one.
+
+The event is the permanent evidence, so the row expires after `RUN_RETENTION`. A shred cannot
+seal what a row holds, so it names the credential by id alone.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Final, Literal
 
 from boto3.dynamodb.conditions import Attr, Key
@@ -22,7 +25,8 @@ from pydantic import BaseModel
 from webbpulse.dynamodb import ConditionFailed, new_ulid
 from webbpulse.tenancy import OrgKeyMissing, OrgShredded
 
-from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID, AuditEventRejectedError
+from waxtrail.db import TTL_ATTRIBUTE
+from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID, AuditEventRejectedError, credential_actor
 from waxtrail.domains.events.schema import ValidatedEvent, validate_event
 from waxtrail.domains.events.store import read_head
 from waxtrail.domains.events.verify import ChainBreak, CheckpointMatch
@@ -41,6 +45,9 @@ _LOG: Final = logging.getLogger(__name__)
 
 RUN_PREFIX: Final = "V#"
 """The partition key prefix of an organization's runs, whose sort key is the run's id."""
+
+RUN_RETENTION: Final = timedelta(days=400)
+"""How long after it started a run's row is kept, which covers a yearly audit with a month to spare."""
 
 COMPLETED_ACTION: Final = "waxtrail.chain_verification.completed"
 """The action of the audit event an ended run leaves in the tenant's own stream."""
@@ -84,7 +91,6 @@ class VerifyRun(BaseModel):
         started_at: When it was asked for.
         updated_at: When its last page was checked.
         key_id: The id of the API key or workload identity that asked.
-        key_name: That credential's display name.
         to_seq: The last sequence proved so far, 0 before the first page.
         checked: How many events were walked.
         head_seq: The stream's head when the last page was checked.
@@ -100,7 +106,6 @@ class VerifyRun(BaseModel):
     started_at: datetime
     updated_at: datetime
     key_id: str
-    key_name: str
     to_seq: int = 0
     checked: int = 0
     head_seq: int
@@ -193,7 +198,7 @@ def _completed_event(run: VerifyRun) -> ValidatedEvent:
         "organization_id": SYSTEM_ORGANIZATION_ID,
         "action": COMPLETED_ACTION,
         "occurred_at": run.updated_at.isoformat(),
-        "actor": {"id": run.key_id, "kind": "api_key", "credential": {"id": run.key_id, "kind": "api_key"}},
+        "actor": credential_actor(run.key_id),
         "target": {"type": TARGET_TYPE, "id": run.organization_id},
         "payload": payload,
     }
@@ -248,7 +253,6 @@ class VerifyRuns:
             started_at=now,
             updated_at=now,
             key_id=principal.key_id,
-            key_name=principal.name,
             head_seq=head.seq,
         )
         self._repo.put(self._item(principal.tenant_id, run), condition=Attr("PK").not_exists())
@@ -322,6 +326,7 @@ class VerifyRuns:
         return {
             "PK": run_pk(tenant_id, run.organization_id),
             "SK": run.run_id,
+            TTL_ATTRIBUTE: int((run.started_at + RUN_RETENTION).timestamp()),
             **run.model_dump(mode="json", exclude_none=True),
         }
 

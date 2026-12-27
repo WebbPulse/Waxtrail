@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, Literal
 
-from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID, AuditEventRejectedError
+from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID, AuditEventRejectedError, credential_actor
 from waxtrail.domains.events.schema import ValidatedEvent, validate_event
 from waxtrail.domains.workloads.store import AwsRole
 
@@ -36,7 +36,7 @@ def record_identity_event(
         store: The event store.
         identity: The identity about to change.
         change: What is about to happen to it.
-        actor_id: The id of the API key making the change.
+        actor_id: The id of the API key or workload identity making the change.
         occurred_at: When the change was made.
 
     Returns:
@@ -57,7 +57,7 @@ def record_identity_event(
         "organization_id": SYSTEM_ORGANIZATION_ID,
         "action": f"waxtrail.{TARGET_TYPE}.{change}",
         "occurred_at": occurred_at.isoformat(),
-        "actor": {"id": actor_id, "kind": "api_key", "credential": {"id": actor_id, "kind": "api_key"}},
+        "actor": credential_actor(actor_id),
         "target": {"type": TARGET_TYPE, "id": identity.identity_id, "label": identity.name},
         "payload": payload,
     }

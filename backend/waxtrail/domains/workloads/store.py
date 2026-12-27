@@ -151,6 +151,18 @@ def new_identity_id(tenant_id: str) -> str:
     return f"wid_{tenant_id}_{secrets.token_hex(16)}"
 
 
+def is_identity_id(credential_id: str) -> bool:
+    """Tell a workload identity's id from an API key's.
+
+    Args:
+        credential_id: The id.
+
+    Returns:
+        True for the id of a workload identity.
+    """
+    return _IDENTITY_ID.fullmatch(credential_id) is not None
+
+
 def is_token(credential: str) -> bool:
     """Tell a workload token from an API key.
 

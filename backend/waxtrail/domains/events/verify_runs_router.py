@@ -84,7 +84,6 @@ class VerifyRunResponse(BaseModel):
     started_at: datetime
     updated_at: datetime
     key_id: str
-    key_name: str
     to_seq: int
     checked: int
     head_seq: int
@@ -170,7 +169,6 @@ def _response(run: VerifyRun) -> VerifyRunResponse:
         started_at=run.started_at,
         updated_at=run.updated_at,
         key_id=run.key_id,
-        key_name=run.key_name,
         to_seq=run.to_seq,
         checked=run.checked,
         head_seq=run.head_seq,
