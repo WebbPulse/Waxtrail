@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 
 import pytest
 from pydantic import BaseModel, ConfigDict, SecretStr
+from webbpulse.e2e.masking import mask_in_runner_log
 
 from e2e.isolation_tenants import STAGING_SSM_PREFIX
 
@@ -61,7 +62,7 @@ def ssm_prefix() -> str:
 
 
 def read_credential(ssm: SsmReader, name: str) -> TenantCredential:
-    """Read and validate one tenant's credential, never printing it.
+    """Read and validate one tenant's credential, and hide its key from the run's public log.
 
     Args:
         ssm: A boto3 SSM client.
@@ -71,4 +72,6 @@ def read_credential(ssm: SsmReader, name: str) -> TenantCredential:
         The credential.
     """
     response = ssm.get_parameter(Name=name, WithDecryption=True)
-    return TenantCredential.model_validate_json(str(response["Parameter"]["Value"]))
+    credential = TenantCredential.model_validate_json(str(response["Parameter"]["Value"]))
+    mask_in_runner_log(credential.api_key.get_secret_value())
+    return credential
