@@ -27,7 +27,7 @@ class TenantCredential(BaseModel):
         api_key: The tenant's admin API key.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     tenant_id: str
     api_key: SecretStr

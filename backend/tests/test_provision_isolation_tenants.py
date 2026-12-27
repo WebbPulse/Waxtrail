@@ -150,7 +150,7 @@ def test_a_failed_run_leaves_no_live_key(
 
     assert len(revoked) == 1
     record = store.get(revoked[0])
-    assert record is None or record.revoked_at is not None
+    assert record is None or record.is_revoked
 
 
 def test_a_tenant_seeded_before_it_had_values_of_its_own_is_seeded_once(
