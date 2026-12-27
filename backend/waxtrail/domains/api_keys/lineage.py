@@ -34,10 +34,8 @@ def successors(record: ApiKeyRecord, by_id: Mapping[str, ApiKeyRecord]) -> set[s
     return found
 
 
-def minted_by(
-    revoked: ApiKeyRecord, keys: Iterable[ApiKeyRecord], *, caller_id: str | None, now: datetime
-) -> list[ApiKeyRecord]:
-    """List the live keys descended from a key that is being revoked.
+def descended_from(revoked: ApiKeyRecord, keys: Iterable[ApiKeyRecord], *, caller_id: str | None) -> list[ApiKeyRecord]:
+    """List every key, live or not, descended from a key that is being revoked.
 
     The caller's own key is spared with everything it minted, so an admin can retire the key
     that minted theirs without locking the tenant out.
@@ -46,10 +44,9 @@ def minted_by(
         revoked: The key being revoked.
         keys: Every key of its tenant.
         caller_id: The id of the key making the request.
-        now: When the request was made, to skip expired keys.
 
     Returns:
-        The descendants that could still authenticate, nearest generation first.
+        The descendants, nearest generation first.
     """
     records = list(keys)
     by_id = {record.revoke_handle: record for record in records}
@@ -65,4 +62,21 @@ def minted_by(
         descendants.extend(children)
         generation = {record.revoke_handle for record in children}
         spared |= generation
-    return [record for record in descendants if record.is_usable(now=now)]
+    return descendants
+
+
+def minted_by(
+    revoked: ApiKeyRecord, keys: Iterable[ApiKeyRecord], *, caller_id: str | None, now: datetime
+) -> list[ApiKeyRecord]:
+    """List the live keys descended from a key that is being revoked.
+
+    Args:
+        revoked: The key being revoked.
+        keys: Every key of its tenant.
+        caller_id: The id of the key making the request.
+        now: When the request was made, to skip expired keys.
+
+    Returns:
+        The descendants that could still authenticate, nearest generation first.
+    """
+    return [record for record in descended_from(revoked, keys, caller_id=caller_id) if record.is_usable(now=now)]

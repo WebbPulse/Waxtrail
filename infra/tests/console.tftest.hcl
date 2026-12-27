@@ -162,6 +162,11 @@ run "staging_puts_the_console_behind_the_gate" {
   }
 
   assert {
+    condition     = local.workload_audience == "https://api.staging.waxtrail.dev"
+    error_message = "A workload must sign its proof for the environment's own API host."
+  }
+
+  assert {
     condition     = length(module.staging_access_gate) == 1 && module.staging_access_gate[0].cookie_domain == "staging.waxtrail.dev"
     error_message = "The staging console must sit behind the staging gate, whose cookie reaches the console host."
   }

@@ -10,15 +10,21 @@ locals {
     "GET /v1/streams/{organization_id}/proof",
     "POST /v1/exports",
     "GET /v1/exports/{export_id}",
+    "POST /v1/auth/token",
+    "POST /v1/workload-identities",
+    "GET /v1/workload-identities",
+    "DELETE /v1/workload-identities/{identity_id}",
     "POST /v1/api-keys",
     "GET /v1/api-keys",
     "DELETE /v1/api-keys/{key_id}",
     "POST /v1/api-keys/{key_id}/rotate",
   ]
 
-  staging_gate_exempt_routes = ["POST /v1/events"]
+  staging_gate_exempt_routes = ["POST /v1/events", "POST /v1/auth/token"]
 
   api_host = local.environment_zone_enabled ? "api.${local.environment_domain}" : null
+
+  workload_audience = local.api_host == null ? null : "https://${local.api_host}"
 }
 
 module "api_certificate" {

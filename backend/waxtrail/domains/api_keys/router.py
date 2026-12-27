@@ -5,7 +5,8 @@ tenant id. Managing keys needs `org:manage`, the shared tenancy permission the `
 `admin` roles hold, and a minted key may carry only scopes its minter already holds. Each
 create, rotate and revoke is first recorded as an audit event in the tenant's stream, and the
 key is written or revoked only once that event is stored. Revoking a key also revokes every
-live key it minted, so a leaked admin key leaves no working key behind.
+live key it minted and removes the workload identities they registered, so a leaked admin key
+leaves no way in behind.
 
 A revocation is the one change that goes ahead unrecorded, and only when the tenant's
 encryption key can never seal the event: a leaked key must always be revocable. The missing
@@ -17,6 +18,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -27,20 +29,21 @@ from webbpulse.metrics import emit
 from webbpulse.tenancy import OrgShredded
 
 from waxtrail.domains.api_keys.audit import record_key_event
-from waxtrail.domains.api_keys.lineage import minted_by
-from waxtrail.domains.events.auth import Principal, api_key_store, authenticate
+from waxtrail.domains.api_keys.lineage import descended_from, minted_by
+from waxtrail.domains.events.auth import Principal, api_key_store, authenticate, workload_store
 from waxtrail.domains.events.router import event_store
-from waxtrail.metrics import METRIC_NAMESPACE
+from waxtrail.domains.workloads.changes import remove
+from waxtrail.metrics import METRIC_NAMESPACE, UNRECORDED_METRIC
 from waxtrail.sealing import UnreadableTenantKeyError
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from webbpulse.identity.api_key_routes import ApiKeyEvent
+    from webbpulse.identity.api_keys import ApiKeyRecord
 
 _LOG: Final = logging.getLogger(__name__)
-
-UNRECORDED_METRIC: Final = "KeyRevocationUnrecorded"
-"""Counts revocations made without their audit event, because the tenant's key cannot seal one."""
 
 GRANTABLE_SCOPES: Final = frozenset({"events:read", "events:write", "org:manage"})
 """The scopes a key minted here may carry."""
@@ -128,6 +131,28 @@ async def append_revocation(change: ApiKeyEvent) -> None:
         )
 
 
+async def remove_identities(change: ApiKeyEvent, keys: Sequence[ApiKeyRecord]) -> None:
+    """Remove the workload identities a revoked key and its descendants registered.
+
+    Expired descendants count too: an identity outlives the key that registered it.
+
+    Args:
+        change: The revocation about to be made.
+        keys: Every key of the tenant.
+
+    Raises:
+        HTTPException: 503 with `Retry-After` when the tenant's stream was too busy.
+    """
+    caller_id = change.principal.created_by
+    key_ids = {record.revoke_handle for record in descended_from(change.record, keys, caller_id=caller_id)}
+    key_ids.add(change.record.revoke_handle)
+    workloads = workload_store()
+    for identity in await run_in_threadpool(workloads.registered_by, change.tenant_id, key_ids):
+        await run_in_threadpool(
+            partial(remove, workloads, event_store(), identity, actor_id=caller_id or change.principal.user_id)
+        )
+
+
 async def record_change(change: ApiKeyEvent) -> None:
     """Record a key change before the shared router makes it, revoking a revoked key's descendants first.
 
@@ -143,6 +168,7 @@ async def record_change(change: ApiKeyEvent) -> None:
     if change.change == "revoked":
         store = api_key_store()
         keys = await run_in_threadpool(store.list_for_tenant, change.tenant_id)
+        await remove_identities(change, keys)
         for minted in minted_by(change.record, keys, caller_id=change.principal.created_by, now=datetime.now(UTC)):
             await append_revocation(replace(change, record=minted))
             await run_in_threadpool(store.revoke, minted.key_hash)

@@ -13,8 +13,8 @@ from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID
-from waxtrail.domains.api_keys.router import UNRECORDED_METRIC
 from waxtrail.domains.events.store import BUSY, EVENT_PURPOSE, EventStore, event_bindings, open_record, stream_pk
+from waxtrail.metrics import UNRECORDED_METRIC
 from waxtrail.sealing import UnreadableTenantKeyError, get_keyring, reset_keyring_cache
 from waxtrail.settings import get_settings
 
