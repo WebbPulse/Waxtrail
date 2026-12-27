@@ -234,9 +234,14 @@ export function ChainStatus({ zone }: ChainStatusProps) {
         <strong>{formatNumber(total)}</strong> {total === 1 ? 'event' : 'events'} recorded
       </p>
       <p className="wt-verdict" role="status">
-        {check.status === 'running'
-          ? `Checked ${formatNumber(check.checked)} of ${formatNumber(check.total)}`
-          : null}
+        {check.status === 'running' ? (
+          <>
+            <span className="wt-visually-hidden">Checking the whole chain.</span>
+            <span aria-hidden="true">
+              Checked {formatNumber(check.checked)} of {formatNumber(check.total)}
+            </span>
+          </>
+        ) : null}
         {check.status === 'idle' && total > 0 ? (
           <LastCheck run={run} failed={last.error !== null} total={total} zone={zone} />
         ) : null}

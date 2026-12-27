@@ -4,11 +4,13 @@
 
 import { usePolledQuery } from '@webbpulse/api-client/react';
 import { Button, Dialog, Field, Input } from '@webbpulse/ui';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 
 import type { Facets } from '../api/schemas';
 import { usePhoneWidth } from '../phone';
 import { useOrganizationId, useSession } from '../session';
+import { useShortcuts } from '../shortcuts';
 import { formatZone, type TimeZoneChoice } from '../viewer/format';
 import {
   FILTER_LABELS,
@@ -206,6 +208,16 @@ export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps
   const phone = usePhoneWidth();
   const active = countFilters(applied);
   const [open, setOpen] = useState(!phone && active > 0);
+  const folded = useRef<HTMLDetailsElement>(null);
+  useShortcuts({
+    '/': () => {
+      flushSync(() => {
+        setOpen(true);
+      });
+      folded.current?.querySelector<HTMLElement>('input, button')?.focus();
+      return true;
+    },
+  });
   const label = active > 0 ? `Filters (${String(active)})` : 'Filters';
   const fields = (
     <FilterFields
@@ -241,6 +253,7 @@ export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps
   }
   return (
     <details
+      ref={folded}
       className="wt-filters"
       open={open}
       onToggle={(event) => {

@@ -191,7 +191,9 @@ export function EventDetail({ event, chain, onCheck, zone }: EventDetailProps) {
       {event.payload === undefined ? null : (
         <section>
           <h3>Payload</h3>
-          <pre>{JSON.stringify(event.payload, null, 2)}</pre>
+          <pre tabIndex={0} role="region" aria-label="Payload">
+            {JSON.stringify(event.payload, null, 2)}
+          </pre>
         </section>
       )}
 
@@ -202,7 +204,9 @@ export function EventDetail({ event, chain, onCheck, zone }: EventDetailProps) {
         </div>
         <details>
           <summary>Show JSON</summary>
-          <pre>{JSON.stringify(event, null, 2)}</pre>
+          <pre tabIndex={0} role="region" aria-label="Full record">
+            {JSON.stringify(event, null, 2)}
+          </pre>
         </details>
       </section>
     </article>

@@ -19,6 +19,7 @@ import { explain, hasStatus } from '../api/errors';
 import type { AuditEvent, EventCount } from '../api/schemas';
 import { usePhoneWidth } from '../phone';
 import { useOrganizationId, useSession } from '../session';
+import { useShortcuts } from '../shortcuts';
 import type { ChainCheckState } from '../viewer/ChainCheck';
 import { EventDetail } from '../viewer/EventDetail';
 import { EventList } from '../viewer/EventList';
@@ -72,6 +73,42 @@ function readSeq(params: URLSearchParams): number | null {
 function eventLink(event: AuditEvent): string {
   const path = `${eventsPath(event.organization_id)}?${EVENT_PARAM}=${String(event.seq)}`;
   return new URL(path, window.location.origin).href;
+}
+
+/**
+ * Finds the rows on the page, in list order.
+ *
+ * @returns Each row's button.
+ */
+function eventRows(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('[data-seq] > button')];
+}
+
+/**
+ * Moves the focus along the list. It starts from the focused row, else from the
+ * open event, else from the top.
+ *
+ * @param step - One down, or minus one up.
+ * @returns True when there was a row to move to.
+ */
+function moveAlong(step: 1 | -1): boolean {
+  const rows = eventRows();
+  const focused = rows.findIndex((row) => row === document.activeElement);
+  const from =
+    focused === -1 ? rows.findIndex((row) => row.getAttribute('aria-current') === 'true') : focused;
+  const row = from === -1 ? rows[0] : rows[from + step];
+  row?.focus();
+  return row !== undefined;
+}
+
+/**
+ * Says whether a row has the focus, which is when the arrow keys move along the
+ * list rather than scroll.
+ *
+ * @returns True when one does.
+ */
+function isOnRow(): boolean {
+  return eventRows().some((row) => row === document.activeElement);
 }
 
 /** Props of {@link OpenEvent}. */
@@ -209,9 +246,7 @@ export function EventsPage() {
     if (selectedSeq !== null) {
       pane.current?.focus({ preventScroll: true });
     } else if (opened.current !== null) {
-      document
-        .querySelector<HTMLElement>(`[data-seq='${String(opened.current)}'] button`)
-        ?.focus({ preventScroll: true });
+      document.querySelector<HTMLElement>(`[data-seq='${String(opened.current)}'] button`)?.focus();
     }
     opened.current = selectedSeq;
   }, [selectedSeq]);
@@ -233,6 +268,19 @@ export function EventsPage() {
     }
     setParams(next, { preventScrollReset: true });
   }
+
+  useShortcuts({
+    j: () => moveAlong(1),
+    k: () => moveAlong(-1),
+    ArrowDown: () => isOnRow() && moveAlong(1),
+    ArrowUp: () => isOnRow() && moveAlong(-1),
+    Escape: () => {
+      if (selectedSeq !== null) {
+        open(null);
+      }
+      return selectedSeq !== null;
+    },
+  });
 
   const detail =
     selectedSeq === null ? null : (
@@ -284,15 +332,7 @@ export function EventsPage() {
     );
 
   return (
-    <div
-      className="wt-events-page"
-      data-open={selectedSeq !== null}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && selectedSeq !== null && !phone) {
-          open(null);
-        }
-      }}
-    >
+    <div className="wt-events-page" data-open={selectedSeq !== null}>
       <div className="wt-list-pane">
         <header className="wt-page-head">
           <h2>Events</h2>

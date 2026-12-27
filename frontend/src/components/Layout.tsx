@@ -3,11 +3,12 @@
  */
 
 import { Combobox, ThemeToggle } from '@webbpulse/ui';
-import { use, useState } from 'react';
+import { use, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { KeyMenu } from './KeyMenu';
 import { Logo } from './Logo';
+import { ShortcutHelp } from './ShortcutHelp';
 import {
   carryFilters,
   EVENTS_PATH,
@@ -16,6 +17,7 @@ import {
   ORGANIZATION_PATTERN,
 } from './organizations';
 import { SessionContext } from '../session';
+import { useShortcuts } from '../shortcuts';
 import { themeStore } from '../theme-store';
 
 /** Props of {@link Layout}. */
@@ -80,6 +82,21 @@ export function Layout({ sampleData }: LayoutProps) {
   const organizations = session?.identity.organizations ?? [];
   const open = named !== undefined && organizations.includes(named) ? named : null;
   const [last, setLast] = useState<string | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const keyTrigger = useRef<HTMLButtonElement>(null);
+  const fromMenu = useRef(false);
+  useEffect(() => {
+    if (fromMenu.current && !helpOpen) {
+      fromMenu.current = false;
+      keyTrigger.current?.focus();
+    }
+  }, [helpOpen]);
+  useShortcuts({
+    '?': () => {
+      setHelpOpen(session !== null);
+      return session !== null;
+    },
+  });
   if (open !== null && open !== last) {
     setLast(open);
   }
@@ -106,12 +123,27 @@ export function Layout({ sampleData }: LayoutProps) {
             <OrganizationSwitch organizationId={open} organizations={organizations} />
           )}
           <ThemeToggle store={themeStore} variant="ghost" />
-          {session ? <KeyMenu organizationId={open} /> : null}
+          {session ? (
+            <KeyMenu
+              organizationId={open}
+              triggerRef={keyTrigger}
+              onShowShortcuts={() => {
+                fromMenu.current = true;
+                setHelpOpen(true);
+              }}
+            />
+          ) : null}
         </div>
       </header>
       <main>
         <Outlet />
       </main>
+      <ShortcutHelp
+        open={helpOpen && session !== null}
+        onClose={() => {
+          setHelpOpen(false);
+        }}
+      />
     </>
   );
 }
