@@ -1,4 +1,6 @@
 locals {
+  github_actions_gate_statements = flatten(module.staging_access_gate[*].ci_reader_policy_statements)
+
   github_actions_e2e_statements = [
     {
       sid       = "E2EReadGatewayRoutes"
@@ -94,7 +96,7 @@ module "github_actions_role" {
       actions   = ["lambda:InvokeFunction"]
       resources = [module.api_lambda.alias_arn]
     },
-  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_lambda_artifact_statements)
+  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_lambda_artifact_statements)
 }
 
 module "github_actions_ci_role" {

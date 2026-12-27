@@ -105,6 +105,11 @@ run "staging_with_the_gate_on_creates_one_gate_on_the_staging_domain" {
   }
 
   assert {
+    condition     = toset([for statement in local.github_actions_gate_statements : statement.sid]) == toset(["ReadGateParameters", "DecryptGateParameters", "ReadGateAuthorizerPackage"])
+    error_message = "The deploy role the staging e2e assumes must carry the gate's CI reader statements, so the suite can read the x-origin-verify value from SSM."
+  }
+
+  assert {
     condition     = output.staging_access_gate_header_name == "x-origin-verify"
     error_message = "Direct API callers must pass the gate with the x-origin-verify header."
   }
@@ -127,6 +132,11 @@ run "staging_with_the_gate_off_creates_no_gate" {
     condition     = output.staging_access_gate_ssm_parameter_name == null && output.staging_access_gate_user_pool_id == null
     error_message = "Gate outputs must be null when the gate is off."
   }
+
+  assert {
+    condition     = length(local.github_actions_gate_statements) == 0
+    error_message = "With the gate off the deploy role must carry no gate reader statements."
+  }
 }
 
 run "production_never_creates_a_gate_even_when_asked" {
@@ -145,6 +155,11 @@ run "production_never_creates_a_gate_even_when_asked" {
   assert {
     condition     = output.staging_access_gate_header_name == null
     error_message = "Production must expose no gate header."
+  }
+
+  assert {
+    condition     = length(local.github_actions_gate_statements) == 0
+    error_message = "Production's deploy role must carry no gate reader statements."
   }
 }
 
