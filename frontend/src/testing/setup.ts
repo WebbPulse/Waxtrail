@@ -22,6 +22,31 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = InertResizeObserver;
 }
 
+/**
+ * Answers that no media query matches, standing in for the browser's in jsdom,
+ * which has none.
+ *
+ * @param media - The query.
+ * @returns The answer, which never changes.
+ */
+function matchNoMedia(media: string): MediaQueryList {
+  return Object.assign(new EventTarget(), {
+    matches: false,
+    media,
+    onchange: null,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+  });
+}
+
+if (typeof window !== 'undefined' && !('matchMedia' in window)) {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: matchNoMedia,
+  });
+}
+
 /** Scrolls nowhere, standing in for the browser's in jsdom, which has no layout. */
 function scrollNowhere(): void {}
 
