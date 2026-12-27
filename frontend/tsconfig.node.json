@@ -5,5 +5,5 @@
     "target": "ES2023",
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "build.test.ts", "eslint.config.js"]
+  "include": ["vite.config.ts", "*.test.ts", "eslint.config.js"]
 }

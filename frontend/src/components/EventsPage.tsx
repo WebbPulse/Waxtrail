@@ -92,9 +92,6 @@ export function EventsPage() {
       <div className="wt-list-pane">
         <header className="wt-page-head">
           <h2>Events</h2>
-          <p className="wt-org" title="Organization">
-            {organizationId}
-          </p>
         </header>
         <ChainStatus />
         <EventFilterForm

@@ -5,6 +5,7 @@
 import { Button, Field, Input } from '@webbpulse/ui';
 import { useState, type FormEvent } from 'react';
 
+import { formatZone } from '../viewer/format';
 import { FILTER_PARAMS, filterProblem, type FilterParam, type FilterValues } from './filters';
 
 /** Props of {@link EventFilterForm}. */
@@ -24,6 +25,16 @@ const FIELDS: Record<FilterParam, { label: string; placeholder?: string; type?: 
   from: { label: 'From', type: 'datetime-local' },
   to: { label: 'To', type: 'datetime-local' },
 };
+
+/**
+ * Names the time zone a typed time is read in, which can change with its date.
+ *
+ * @param local - The value of a `datetime-local` input, or empty.
+ * @returns The zone's short name.
+ */
+function zoneOf(local: string): string {
+  return formatZone(local === '' ? new Date().toISOString() : local);
+}
 
 /** No filters. */
 const NO_FILTERS: FilterValues = {
@@ -72,6 +83,9 @@ export function EventFilterForm({ applied, onApply }: EventFilterFormProps) {
           <Field
             key={name}
             label={FIELDS[name].label}
+            hint={
+              FIELDS[name].type === 'datetime-local' ? `In ${zoneOf(values[name])}` : 'Exact match'
+            }
             error={problem?.field === name ? problem.message : undefined}
           >
             {(control) => (

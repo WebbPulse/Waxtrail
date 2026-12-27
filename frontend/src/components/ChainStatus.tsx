@@ -147,7 +147,7 @@ export function ChainStatus() {
           : null}
         {'message' in check ? (
           <>
-            <span className="wt-seal" aria-hidden="true" />
+            <span className="wt-mark" aria-hidden="true" />
             {check.message}
           </>
         ) : null}

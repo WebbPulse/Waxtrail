@@ -9,6 +9,7 @@ import {
   SAMPLE_ORGANIZATION,
   type SampleApiOptions,
 } from './fixtures/sample-api';
+import { formatZone } from './viewer/format';
 
 /** The key the sample API accepts. */
 const API_KEY = 'wax_read_only_test_key';
@@ -184,6 +185,16 @@ describe('events', () => {
     const urls = fetch.mock.calls.map(([input, init]) => new Request(input, init).url);
     expect(urls.some((url) => url.includes('action=issue.created'))).toBe(true);
     expect(screen.getAllByRole('listitem')[0]?.dataset['link']).toBe('gap');
+  });
+
+  it('names the time zone the range is read in', async () => {
+    openConsole({ api: { total: 5 } });
+    fireEvent.click(await screen.findByText('Filters'));
+    type(/^From/, '2026-01-15T09:00');
+    const zone = formatZone('2026-01-15T09:00');
+    expect(zone).not.toBe('');
+    expect(screen.getByLabelText(/^From/).getAttribute('aria-describedby')).toBeTruthy();
+    expect(screen.getAllByText(`In ${zone}`).length).toBeGreaterThan(0);
   });
 
   it('asks for a target type before filtering by target ID', async () => {

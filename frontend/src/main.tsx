@@ -4,8 +4,6 @@
  * can turn that on: `__SAMPLE_DATA__` is fixed to false when Vite builds.
  */
 
-import '@fontsource-variable/schibsted-grotesk/index.css';
-import '@fontsource/commit-mono/latin-400.css';
 import '@webbpulse/ui/styles.css';
 import './theme.css';
 import './styles.css';

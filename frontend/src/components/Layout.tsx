@@ -6,6 +6,7 @@ import { Button, ThemeToggle } from '@webbpulse/ui';
 import { use } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
 
+import { Logo } from './Logo';
 import { SessionContext } from '../session';
 import { themeStore } from '../theme-store';
 
@@ -31,8 +32,7 @@ export function Layout({ sampleData }: LayoutProps) {
       <header className="wt-top">
         <h1>
           <Link to="/">
-            <img src="/favicon.svg" alt="" width="24" height="24" />
-            Waxtrail
+            <Logo />
           </Link>
         </h1>
         {session ? (
@@ -41,6 +41,11 @@ export function Layout({ sampleData }: LayoutProps) {
           </nav>
         ) : null}
         <div className="wt-top-end">
+          {session ? (
+            <p className="wt-org" title="Organization">
+              {session.organizationId}
+            </p>
+          ) : null}
           <ThemeToggle store={themeStore} variant="ghost" />
           {session ? (
             <Button variant="ghost" size="sm" onClick={session.signOut}>

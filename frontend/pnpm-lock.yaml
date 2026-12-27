@@ -185,12 +185,6 @@ importers:
 
   .:
     dependencies:
-      '@fontsource-variable/schibsted-grotesk':
-        specifier: 5.3.1
-        version: 5.3.1
-      '@fontsource/commit-mono':
-        specifier: 5.3.1
-        version: 5.3.1
       '@webbpulse/api-client':
         specifier: 0.36.2
         version: 0.36.2(react@19.3.1)
@@ -449,12 +443,6 @@ packages:
 
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
-
-  '@fontsource-variable/schibsted-grotesk@5.3.1':
-    resolution: {integrity: sha512-DGwLap+tg8ssTRMU7ih/qbg9HKKWTe9AXGTbrJS9ikk/6YWUpSSiWPhTK0DpaQoTAuMlPoJEmn9RKP7fioBgSQ==}
-
-  '@fontsource/commit-mono@5.3.1':
-    resolution: {integrity: sha512-NKZnGWGsKk3mm53dTQLOCbIPMc2jzSWSvViMzW1YzzAFTBRWUNcS0WaFKU3oq6vq0WnSO86U4SSxNof2ZW7zCQ==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2353,10 +2341,6 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
 
   '@floating-ui/utils@0.2.13': {}
-
-  '@fontsource-variable/schibsted-grotesk@5.3.1': {}
-
-  '@fontsource/commit-mono@5.3.1': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

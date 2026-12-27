@@ -79,7 +79,7 @@ export function ChainCheck({ event, state }: ChainCheckProps) {
   return (
     <div className="wt-chain" data-result={result}>
       <p className="wt-chain-verdict" role="status">
-        <span className="wt-seal" aria-hidden="true" />
+        <span className="wt-mark" aria-hidden="true" />
         {
           { passed: 'Hash check passed', failed: 'Hash check failed', unchecked: 'Not checked' }[
             result

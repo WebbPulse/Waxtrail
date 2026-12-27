@@ -10,7 +10,7 @@ export default defineConfig(({ command, mode }) => ({
   define: { __SAMPLE_DATA__: JSON.stringify(command === 'serve' && mode === 'fixtures') },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}', 'build.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}', '*.test.ts'],
     setupFiles: ['src/testing/setup.ts'],
     coverage: {
       provider: 'v8',

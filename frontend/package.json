@@ -19,8 +19,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fontsource-variable/schibsted-grotesk": "5.3.1",
-    "@fontsource/commit-mono": "5.3.1",
     "@webbpulse/api-client": "0.36.2",
     "@webbpulse/app-shell": "0.7.0",
     "@webbpulse/config": "0.14.2",

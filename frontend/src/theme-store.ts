@@ -8,5 +8,4 @@ import { createThemeStore } from '@webbpulse/app-shell/theme';
 export const themeStore = createThemeStore({
   storageKey: 'waxtrail-theme',
   defaultPreference: 'system',
-  themeColor: { light: '#f4f3f6', dark: '#17131b' },
 });
