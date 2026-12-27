@@ -174,6 +174,7 @@ export function EventsPage() {
       queryKey: ['event-count', id, organizationId, filtersKey, generation],
       enabled: filtersKey !== '',
       intervalMs: COUNT_REREAD_MS,
+      cacheTimeMs: 0,
     },
   );
   const matching = filtersKey === '' ? null : count.data;

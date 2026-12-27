@@ -494,6 +494,32 @@ describe('events', () => {
     expect(screen.queryByText(/matching events$/)).toBeNull();
   });
 
+  it('counts again when the reader returns to filters counted before', async () => {
+    let total = 3;
+    openConsole({
+      path: '/events?action=issue.created',
+      wrap: onList((query) =>
+        query.get('include_total') === 'true'
+          ? Response.json({
+              events: [],
+              total: query.get('action') === 'issue.created' ? total : 2,
+              total_is_lower_bound: false,
+            })
+          : null,
+      ),
+    });
+    await screen.findByText('3 matching events');
+    openPicker(/^Action/);
+    fireEvent.click(await screen.findByRole('option', { name: 'issue.updated' }));
+    click('Apply filters');
+    await screen.findByText('2 matching events');
+    total = 4;
+    openPicker(/^Action/);
+    fireEvent.click(await screen.findByRole('option', { name: 'issue.created' }));
+    click('Apply filters');
+    await screen.findByText('4 matching events');
+  });
+
   it('calls a capped total a lower bound', async () => {
     openConsole({
       path: '/events?action=issue.created',
