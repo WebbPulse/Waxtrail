@@ -123,7 +123,7 @@ variable "checkpoint_interval_minutes" {
 }
 
 variable "stripe_enabled" {
-  description = "Whether this environment declares its Stripe products, prices, meters, webhook endpoint and portal configuration in Waxtrail's Stripe account. False creates no Stripe object. Production stays false until the account is activated (OWN-6) and the staging billing flow passes (AUDIT-16), so no live-mode object exists before then."
+  description = "Whether this environment declares its Stripe products, prices, meters and portal configuration in Waxtrail's Stripe account. False creates no Stripe object. Production stays false until the account is activated (OWN-6) and the staging billing flow passes (AUDIT-16), so no live-mode object exists before then."
   type        = bool
   default     = false
 
