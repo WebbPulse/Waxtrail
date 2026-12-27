@@ -18,12 +18,7 @@ import { ACCOUNT_ORGANIZATION } from './organizations';
 type Recording =
   | { status: 'idle' }
   | { status: 'running'; run: CheckRun | null }
-  | {
-      status: 'stopped';
-      message: string;
-      /** The check to continue, if it can be. */
-      runId?: string;
-    };
+  | { status: 'stopped'; message: string };
 
 /**
  * Explains why recording a check stopped. A 409 here means the check was
@@ -37,7 +32,7 @@ function explainStop(error: unknown): string {
     return 'This check is already being continued somewhere else. Look for its result in the list.';
   }
   if (hasStatus(error, 503)) {
-    return 'The result could not be recorded yet. Try again in a few seconds.';
+    return 'The result could not be recorded yet. Wait a few seconds, then continue the check from the list.';
   }
   return `The check stopped. ${explain(error, 'The Waxtrail server could not be reached.')}`;
 }
@@ -55,13 +50,15 @@ export interface CheckHistoryProps {
 /**
  * Lists past checks, newest first, reading more as the reader scrolls.
  * Recording one leaves a permanent event, so it is its own button and says so.
+ * An unfinished one can be continued here with the key that started it, which is the
+ * only key the server accepts for it.
  * Each opening reads its own list, so a check recorded since is never missing.
  *
  * @param props - The zone and the handlers.
  * @returns The dialog.
  */
 export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
-  const { api, id } = useSession();
+  const { api, id, identity } = useSession();
   const organizationId = useOrganizationId();
   const [listId, setListId] = useState(() => crypto.randomUUID());
   const [recording, setRecording] = useState<Recording>({ status: 'idle' });
@@ -82,13 +79,13 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
   /**
    * Records a check page by page until it ends.
    *
-   * @param stoppedId - The stopped check to continue. A new one starts when absent.
+   * @param unfinishedId - The unfinished check to continue. A new one starts when absent.
    */
-  async function record(stoppedId?: string): Promise<void> {
+  async function record(unfinishedId?: string): Promise<void> {
     const controller = new AbortController();
     running.current = controller;
     setRecording({ status: 'running', run: null });
-    let runId = stoppedId;
+    let runId = unfinishedId;
     try {
       let run: CheckRun;
       do {
@@ -101,12 +98,7 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
       if (controller.signal.aborted) {
         return;
       }
-      const lost = hasStatus(failure, 409) || hasStatus(failure, 404);
-      setRecording({
-        status: 'stopped',
-        message: explainStop(failure),
-        ...(runId === undefined || lost ? {} : { runId }),
-      });
+      setRecording({ status: 'stopped', message: explainStop(failure) });
     } finally {
       onRecorded();
       if (!controller.signal.aborted) {
@@ -116,7 +108,6 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
   }
 
   const progress = recording.status === 'running' ? recording.run : null;
-  const stoppedId = recording.status === 'stopped' ? recording.runId : undefined;
   return (
     <Dialog
       open
@@ -138,11 +129,16 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
           size="sm"
           loading={recording.status === 'running'}
           onClick={() => {
-            void record(stoppedId);
+            void record();
           }}
         >
-          {stoppedId === undefined ? 'Record a check' : 'Continue check'}
+          Record a check
         </Button>
+        {recording.status === 'running' ? (
+          <p className="wt-check-note">
+            Closing this stops the check. You can continue it from the list later.
+          </p>
+        ) : null}
         <p role="status">
           {progress
             ? `Checked ${formatNumber(progress.checked)} of ${formatNumber(progress.head_seq)}`
@@ -164,6 +160,20 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
               </span>
               <span>{finding}</span>
               <span className="wt-check-note">Asked for with key {run.key_id}</span>
+              {run.status === 'unfinished' &&
+              run.key_id === identity.key_id &&
+              recording.status !== 'running' ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Continue the check started ${when}`}
+                  onClick={() => {
+                    void record(run.run_id);
+                  }}
+                >
+                  Continue
+                </Button>
+              ) : null}
             </li>
           );
         })}

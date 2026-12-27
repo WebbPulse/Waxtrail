@@ -237,10 +237,38 @@ describe('the check history', () => {
     const dialog = await openHistory();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record a check' }));
     await within(dialog).findByText(/^The result could not be recorded yet/);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue check' }));
+    fireEvent.click(
+      await within(dialog).findByRole('button', { name: /^Continue the check started/ }),
+    );
     await within(dialog).findByText(/It passed for events 1 to 1,200/);
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
     expect(requests.filter((request) => isCheckRequest(request, 'POST'))).toHaveLength(4);
+  });
+
+  it('continues a check left unfinished in an earlier visit, with the key that started it', async () => {
+    const left = {
+      status: 'unfinished',
+      to_seq: 500,
+      checked: 500,
+      key_id: 'key_console',
+    } as const;
+    const requests = openEvents(lastCheck({ ...left, head_seq: 1200 }));
+    const dialog = await openHistory();
+    fireEvent.click(await within(dialog).findByRole('button', { name: /^Continue the check/ }));
+    await within(dialog).findByText(/It passed for events 1 to 1,200/);
+    const [first] = requests.filter((request) => isCheckRequest(request, 'POST'));
+    expect(await first?.json()).toEqual({
+      organization_id: SAMPLE_ORGANIZATION,
+      run_id: sampleChecks(1)[0]?.run_id,
+    });
+    expect(within(dialog).queryByRole('button', { name: /^Continue the check/ })).toBeNull();
+  });
+
+  it('offers no way to continue a check another key started', async () => {
+    openEvents(lastCheck({ status: 'unfinished', to_seq: 500, checked: 500 }));
+    const dialog = await openHistory();
+    await within(dialog).findByText(/It did not finish/);
+    expect(within(dialog).queryByRole('button', { name: /^Continue the check/ })).toBeNull();
   });
 
   it('does not blame an event when the check moved on elsewhere', async () => {
