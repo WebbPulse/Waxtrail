@@ -6,9 +6,17 @@ import json
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore
+from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint
+from webbpulse.tenancy.core import new_org_id
 
-from e2e.isolation_tenants import ORGANIZATION_ID
+from e2e.isolation_tenants import (
+    ORGANIZATION_ID,
+    SHARED_ACTION,
+    own_action,
+    own_target_type,
+    record_own_values_once,
+    seed_event,
+)
 from scripts.provision_isolation_tenants import ADMIN_SCOPES, provision
 from waxtrail.db import repository
 from waxtrail.settings import get_settings
@@ -17,6 +25,7 @@ if TYPE_CHECKING:
     import httpx
     from fastapi.testclient import TestClient
     from mypy_boto3_dynamodb.service_resource import Table
+    from webbpulse.e2e.client import E2EClient
 
 NAME = "/waxtrail-staging/e2e-isolation/tenant-a"
 
@@ -142,3 +151,40 @@ def test_a_failed_run_leaves_no_live_key(
     assert len(revoked) == 1
     record = store.get(revoked[0])
     assert record is None or record.revoked_at is not None
+
+
+def test_a_tenant_seeded_before_it_had_values_of_its_own_is_seeded_once(
+    client: TestClient, store: DynamoApiKeyStore
+) -> None:
+    """A tenant holding only the shared action gains its own values, and a second run writes nothing."""
+    tenant_id = str(new_org_id())
+    minted = mint(
+        user_id=f"svc-{tenant_id}",
+        tenant_id=tenant_id,
+        name="isolation-e2e",
+        scopes=ADMIN_SCOPES,
+        kind="service",
+        store=store,
+    )
+    client.headers["Authorization"] = f"Bearer {minted.plaintext}"
+    shared = {**seed_event(tenant_id), "action": SHARED_ACTION, "target": None, "idempotency_key": "shared"}
+    assert client.post("/v1/events", json={"events": [shared]}).json()["results"][0]["status"] == "created"
+    tenant = cast("E2EClient", client)
+
+    assert record_own_values_once(tenant, tenant_id) is True
+    assert record_own_values_once(tenant, tenant_id) is False
+
+    query = {"organization_id": ORGANIZATION_ID}
+    facets = client.get("/v1/facets", params=query).json()
+    assert own_action(tenant_id) in facets["actions"]
+    assert own_target_type(tenant_id) in facets["target_types"]
+    assert len(client.get("/v1/events", params=query).json()["events"]) == 2
+
+
+def test_an_unreadable_tenant_is_never_written_to(client: TestClient, store: DynamoApiKeyStore) -> None:
+    """When the facets cannot be read, seeding stops instead of recording an event."""
+    _ = store
+    client.headers["Authorization"] = "Bearer unknown"
+
+    with pytest.raises(RuntimeError, match="seed check failed"):
+        record_own_values_once(cast("E2EClient", client), str(new_org_id()))
