@@ -81,7 +81,8 @@ module "api_lambda" {
 
   name = local.prefix
 
-  code_delivery = "ci"
+  code_delivery     = "ci"
+  bootstrap_package = local.lambda_bootstrap_package
 
   artifact = {
     s3_bucket = local.lambda_artifact_bucket_name
