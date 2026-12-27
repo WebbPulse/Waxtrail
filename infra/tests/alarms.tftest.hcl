@@ -124,10 +124,11 @@ run "every_alarm_notifies_someone" {
       for alarm in [
         aws_cloudwatch_metric_alarm.checkpoint_failures,
         aws_cloudwatch_metric_alarm.daily_root_failures,
+        aws_cloudwatch_metric_alarm.export_failures,
         aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
       ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
     ])
-    error_message = "Checkpoint, daily root and unrecorded revocation alarms must publish to the alarm topic."
+    error_message = "Checkpoint, daily root, export and unrecorded revocation alarms must publish to the alarm topic."
   }
 
   assert {
