@@ -6,7 +6,7 @@ import { useState } from 'react';
 
 import type { TimeZoneChoice } from './viewer/format';
 
-/** Where the choice is stored. Nothing else about a session ever is. */
+/** Where the choice is stored. */
 export const ZONE_STORAGE_KEY = 'waxtrail.zone';
 
 /**

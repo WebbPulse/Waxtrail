@@ -3,6 +3,7 @@
  */
 
 import { Badge, Button, Menu, MenuItem, MenuLabel, MenuSeparator } from '@webbpulse/ui';
+import type { Ref } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useSession } from '../session';
@@ -12,16 +13,20 @@ import { canChangeData, canManageKeys, KEYS_PATH } from './organizations';
 export interface KeyMenuProps {
   /** The open organization, or null when none is. */
   organizationId: string | null;
+  /** Opens the list of keyboard shortcuts. */
+  onShowShortcuts: () => void;
+  /** Points at the button that opens the menu. */
+  triggerRef: Ref<HTMLButtonElement>;
 }
 
 /**
  * Names the key, its scopes and the open organization, and warns when the key
  * can do more than read. It never shows any part of the secret.
  *
- * @param props - The open organization.
+ * @param props - The open organization and the shortcuts handler.
  * @returns The menu and the button that opens it.
  */
-export function KeyMenu({ organizationId }: KeyMenuProps) {
+export function KeyMenu({ organizationId, onShowShortcuts, triggerRef }: KeyMenuProps) {
   const { identity, signOut } = useSession();
   const navigate = useNavigate();
   const name = identity.name === '' ? 'Unnamed key' : identity.name;
@@ -32,7 +37,7 @@ export function KeyMenu({ organizationId }: KeyMenuProps) {
       label="API key"
       className="wt-key-menu"
       trigger={
-        <Button variant="ghost" size="sm" className="wt-key-trigger">
+        <Button ref={triggerRef} variant="ghost" size="sm" className="wt-key-trigger">
           <span className="wt-key-label">{name}</span>
           {risky ? <Badge variant="warning">Can write</Badge> : null}
         </Button>
@@ -56,6 +61,7 @@ export function KeyMenu({ organizationId }: KeyMenuProps) {
           Create a read-only key
         </MenuItem>
       ) : null}
+      <MenuItem onSelect={onShowShortcuts}>Keyboard shortcuts</MenuItem>
       <MenuItem onSelect={signOut}>Sign out</MenuItem>
     </Menu>
   );

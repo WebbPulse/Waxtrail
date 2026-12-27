@@ -102,10 +102,6 @@ const TITLES: Record<CheckResult, string> = {
 
 /** Props of {@link Outcome}. */
 interface OutcomeProps extends Finding {
-  /** The hash the browser computed, shown when the check failed. */
-  recomputed: string;
-  /** The hash recorded with the event. */
-  found: string;
   /** The server's answer. */
   verification: Verification;
   /** The zone times are written in. */
@@ -113,27 +109,21 @@ interface OutcomeProps extends Finding {
 }
 
 /**
- * Shows a finished check.
+ * Says what a finished check found.
  *
  * @param props - The finding and what it rests on.
  * @returns The outcome.
  */
-function Outcome({ result, why, recomputed, found, verification, zone }: OutcomeProps) {
-  const { broken_link: broken, checkpoint } = verification;
-  const expected = broken?.expected_hash ?? recomputed;
+function Outcome({ result, why, verification, zone }: OutcomeProps) {
+  const { checkpoint } = verification;
   return (
     <>
-      <p className="wt-chain-verdict" role="status">
+      <p className="wt-chain-verdict">
         <Mark result={result} />
         {TITLES[result]}
       </p>
       <p className="wt-chain-why">{why}</p>
-      {result === 'failed' ? (
-        <>
-          <HashComparison expected={expected} found={broken?.actual_hash ?? found} />
-          <p>{FAILED_NEXT_STEP}</p>
-        </>
-      ) : null}
+      {result === 'failed' ? <p>{FAILED_NEXT_STEP}</p> : null}
       {checkpoint ? (
         <p className="wt-chain-why">
           {checkpoint.matches ? 'It matches' : 'It does not match'} the checkpoint anchored on{' '}
@@ -147,7 +137,8 @@ function Outcome({ result, why, recomputed, found, verification, zone }: Outcome
 /**
  * Shows the event's seal, a button that checks it, what the check found and the
  * two hashes that hold the event in place. The seal is only a sketch until a
- * check has passed, so nothing reads as passed before then.
+ * check has passed, so nothing reads as passed before then. A screen reader is
+ * told all of the result except the hashes, which are too long to listen to.
  *
  * @param props - The event and the state of its check.
  * @returns The section's content.
@@ -163,23 +154,28 @@ export function ChainCheck({ event, state, onCheck, zone }: ChainCheckProps) {
       <div className="wt-impression">
         <Seal hash={event.hash} size={136} state={SEALS[finding?.result ?? 'unchecked']} />
         <div className="wt-impression-text">
-          {state.status === 'idle' ? <p className="wt-chain-why">Not checked yet.</p> : null}
-          {state.status === 'failed' ? (
-            <>
+          <div className="wt-chain-result" role="status">
+            {state.status === 'idle' ? <p className="wt-chain-why">Not checked yet.</p> : null}
+            {state.status === 'checking' ? (
+              <p className="wt-visually-hidden">Checking this event.</p>
+            ) : null}
+            {state.status === 'failed' ? (
               <p className="wt-chain-verdict">
                 <Mark result="unchecked" />
                 {TITLES.unchecked}
               </p>
-              <LoadError message={state.message} onRetry={onCheck} />
-            </>
+            ) : null}
+            {finding && state.status === 'done' ? (
+              <Outcome {...finding} verification={state.verification} zone={zone} />
+            ) : null}
+          </div>
+          {state.status === 'failed' ? (
+            <LoadError message={state.message} onRetry={onCheck} />
           ) : null}
-          {finding && state.status === 'done' ? (
-            <Outcome
-              {...finding}
-              recomputed={state.recomputed}
-              found={event.hash}
-              verification={state.verification}
-              zone={zone}
+          {finding?.result === 'failed' && state.status === 'done' ? (
+            <HashComparison
+              expected={state.verification.broken_link?.expected_hash ?? state.recomputed}
+              found={state.verification.broken_link?.actual_hash ?? event.hash}
             />
           ) : null}
           {state.status === 'idle' || state.status === 'checking' ? (

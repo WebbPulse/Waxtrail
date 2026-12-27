@@ -503,7 +503,7 @@ describe('the key menu', () => {
     const menu = openKeyMenu();
     expect(document.body.textContent).not.toContain('Can write');
     expect(menu.textContent).not.toContain('can change data');
-    expect(within(menu).getAllByRole('menuitem')).toHaveLength(1);
+    expect(within(menu).queryByRole('menuitem', { name: 'Create a read-only key' })).toBeNull();
   });
 });
 

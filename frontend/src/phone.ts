@@ -7,6 +7,9 @@ import { useSyncExternalStore } from 'react';
 /** The media query for a phone. `styles.css` uses the same width. */
 export const PHONE_QUERY = '(width < 40rem)';
 
+/** The media query for an open event replacing the list. `styles.css` uses the same width. */
+export const ONE_PANE_QUERY = '(width < 64rem)';
+
 /**
  * Listens for the window crossing the phone width.
  *
