@@ -629,6 +629,16 @@ describe('events', () => {
     expect(countQueries(fetch)).toHaveLength(0);
   });
 
+  it('treats a filter of only spaces in a link as unset', async () => {
+    const fetch = openConsole({
+      path: `/organizations/${SAMPLE_ORGANIZATION}/events?actor=%20&action=%20issue.created%20`,
+    });
+    await screen.findByText('Filters (1)');
+    await screen.findAllByRole('listitem');
+    expect(listQueries(fetch).at(-1)).not.toHaveProperty('actor');
+    expect(listQueries(fetch).at(-1)).toHaveProperty('action', 'issue.created');
+  });
+
   it('asks for a target type before filtering by target ID', async () => {
     openConsole({ api: { total: 5 } });
     fireEvent.click(await screen.findByText('Filters'));
