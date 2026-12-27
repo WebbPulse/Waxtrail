@@ -54,7 +54,7 @@ jobs:
       working-directory: backend
       install-command: >-
         uv lock --check &&
-        uv sync --locked &&
+        uv sync --locked --all-groups &&
         uv run --no-sync python -c "import importlib.metadata as m; print('webbpulse', m.version('webbpulse'))"
       ruff-target: "waxtrail tests e2e scripts"
       typecheck-command: pyright
