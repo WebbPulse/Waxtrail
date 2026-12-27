@@ -32,6 +32,7 @@ never writes a head, an event or an idempotency marker.
 | Stream head | `S#<tenant>#<org>` | `HEAD` |
 | Dirty mark | `D#<tenant>#<org>` | `D` |
 | Idempotency marker | `I#<tenant>#<org>#<key>` | `I` |
+| Recorded filter value (`facets`) | `F#<tenant>#<org>` | `A#<action>` or `T#<target type>` |
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ from waxtrail.db import (
     TTL_ATTRIBUTE,
 )
 from waxtrail.domains.events.chain import GENESIS_HASH, HASHED_FIELDS, link
+from waxtrail.domains.events.facets import FacetRecorder
 from waxtrail.domains.events.organizations import organization_item
 from waxtrail.domains.events.schema import SCHEMA_VERSION
 
@@ -75,6 +77,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
     from webbpulse.dynamodb import Item, Repository
 
+    from waxtrail.domains.events.facets import FacetKey
     from waxtrail.domains.events.schema import ValidatedEvent
     from waxtrail.sealing import SealingKeyring
 
@@ -441,6 +444,7 @@ class EventStore:
         keyring: SealingKeyring,
         *,
         sleep: Callable[[float], None] = time.sleep,
+        remembered: set[FacetKey] | None = None,
     ) -> None:
         """Bind the store to the event table and the tenant keyring.
 
@@ -448,10 +452,12 @@ class EventStore:
             repository: The repository over the single event table.
             keyring: Seals each event's sensitive fields under its tenant's KEK.
             sleep: How to pause between head retries, replaceable in tests.
+            remembered: The filter values already known to be recorded, or None to start from none.
         """
         self._repo = repository
         self._keyring = keyring
         self._sleep = sleep
+        self._facets = FacetRecorder(repository, set() if remembered is None else remembered)
 
     def append_batch(
         self,
@@ -557,6 +563,7 @@ class EventStore:
             built = prepared.get(key)
             if built is None:
                 built = prepared[key] = self._prepare(tenant_id, organization_id, remaining, head, received_at)
+            self._facets.record(tenant_id, organization_id, [item.event for item in remaining])
             outcome = self._attempt(tenant_id, organization_id, remaining, head, built)
             if outcome is None:
                 lost_races += 1

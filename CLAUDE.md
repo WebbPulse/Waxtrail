@@ -62,7 +62,9 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
   first, cursor sealed under the tenant KEK), `GET /v1/events/{seq}` (one
-  event of one organization, same key and integrity check), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  event of one organization, same key and integrity check),
+  `GET /v1/facets` (same key: one organization's recorded actions and target types,
+  at most 500 of each with `truncated`), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
   `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
   (Bearer API key with `events:read`, the caller's own tenant only: the stream's
@@ -91,7 +93,9 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `event_time`, all in `local.main_table_global_secondary_indexes`): event
   `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
   idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
-  mark `D#<tenant>#<org>`/`D`.
+  mark `D#<tenant>#<org>`/`D`, recorded filter value
+  `F#<tenant>#<org>`/`A#<action>` or `T#<target type>` (`domains/events/facets.py`,
+  put once when new).
   `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
   and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
 - **Append-only chain**: events are never updated or deleted; no role holds

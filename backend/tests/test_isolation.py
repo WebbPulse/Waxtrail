@@ -435,7 +435,7 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
         seed_log: Each tenant's seeded resources, which name its root day.
 
     Returns:
-        The cases for the event list, single event, verify and proof routes.
+        The cases for the event list, single event, facets, verify and proof routes.
     """
 
     def root_day(seeded: SeededResource) -> Mapping[str, str]:
@@ -462,6 +462,7 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
             owner_statuses=frozenset({200}),
         ),
         IsolationCase(method="GET", path="/v1/events", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(method="GET", path="/v1/facets", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
     )
 

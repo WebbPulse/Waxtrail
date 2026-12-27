@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
 
 from waxtrail.db import TABLES
+from waxtrail.domains.events.facets import reset_remembered_facets
 from waxtrail.domains.workloads.exchange import aws_verifier, oidc_verifier
 from waxtrail.sealing import reset_keyring_cache
 from waxtrail.settings import get_settings, reset_settings_cache
@@ -37,7 +38,7 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch: The pytest monkeypatch fixture.
 
     Yields:
-        Nothing; the settings, keyring and verifier caches are reset on either side of the test.
+        Nothing; the settings, keyring, facet and verifier caches are reset on either side of the test.
     """
     for name, value in TEST_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
@@ -54,11 +55,13 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()
     reset_keyring_cache()
+    reset_remembered_facets()
     aws_verifier.cache_clear()
     oidc_verifier.cache_clear()
     yield
     reset_settings_cache()
     reset_keyring_cache()
+    reset_remembered_facets()
     aws_verifier.cache_clear()
     oidc_verifier.cache_clear()
 
