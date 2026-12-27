@@ -4,12 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
 import type { ApiKey } from './api/schemas';
-import {
-  createSampleFetch,
-  SAMPLE_KEY_PREFIX,
-  SAMPLE_KEYS,
-  SAMPLE_ORGANIZATION,
-} from './fixtures/sample-api';
+import { createSampleFetch, SAMPLE_KEY_PREFIX, SAMPLE_KEYS } from './fixtures/sample-api';
 
 /** The key the console is signed in with, which starts as the sample one does. */
 const API_KEY = `${SAMPLE_KEY_PREFIX}_the_rest_of_the_key`;
@@ -44,9 +39,6 @@ function openKeys({ keys = SAMPLE_KEYS, answer = () => null }: Opening = {}): Re
     </MemoryRouter>,
   );
   fireEvent.change(screen.getByLabelText(/API key/), { target: { value: API_KEY } });
-  fireEvent.change(screen.getByLabelText(/Organization ID/), {
-    target: { value: SAMPLE_ORGANIZATION },
-  });
   click('Open');
   return requests;
 }

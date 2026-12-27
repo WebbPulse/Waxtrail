@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import {
   createSampleFetch,
+  OTHER_SAMPLE_ORGANIZATION,
   SAMPLE_ORGANIZATION,
   type SampleApiOptions,
 } from './fixtures/sample-api';
@@ -42,7 +43,6 @@ function openConsole({ api, path = '/', apiKey = API_KEY, wrap = (it) => it }: O
     </MemoryRouter>,
   );
   type(/API key/, apiKey);
-  type(/Organization ID/, SAMPLE_ORGANIZATION);
   click('Open');
   return fetch;
 }
@@ -66,6 +66,17 @@ function click(name: string): void {
   fireEvent.click(screen.getByRole('button', { name }));
 }
 
+/** Opens the menu about the signed-in key and returns it. */
+function openKeyMenu(): HTMLElement {
+  fireEvent.keyDown(screen.getByRole('button', { name: /Console admin|Auditor/ }), {
+    key: 'Enter',
+  });
+  return screen.getByRole('menu');
+}
+
+/** The organizations a key with two of them can read. */
+const BOTH = [SAMPLE_ORGANIZATION, OTHER_SAMPLE_ORGANIZATION];
+
 /** Opens the newest event and returns its panel. */
 async function openNewest(): Promise<HTMLElement> {
   const [newest] = await screen.findAllByRole('listitem');
@@ -78,6 +89,19 @@ async function checkNewest(): Promise<HTMLElement> {
   const panel = await openNewest();
   fireEvent.click(within(panel).getByRole('button', { name: 'Check this event' }));
   return panel;
+}
+
+/**
+ * Reads what the event list was asked for.
+ *
+ * @param fetch - The transport.
+ * @returns Each list request's search parameters, oldest first.
+ */
+function listQueries(fetch: ReturnType<typeof openConsole>): Record<string, string>[] {
+  return fetch.mock.calls
+    .map(([input, init]) => new URL(new Request(input, init).url))
+    .filter(({ pathname }) => pathname === '/v1/events')
+    .map(({ searchParams }) => Object.fromEntries(searchParams));
 }
 
 /**
@@ -167,7 +191,8 @@ describe('sign-in', () => {
   it('forgets the session on sign-out', async () => {
     openConsole();
     await screen.findAllByText('120');
-    click('Sign out');
+    openKeyMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }));
     expect(screen.getByLabelText<HTMLInputElement>(/API key/).value).toBe('');
     expect(screen.queryByRole('heading', { name: 'Events' })).toBeNull();
   });
@@ -198,6 +223,123 @@ describe('sign-in', () => {
     expect(document.cookie).not.toContain(API_KEY);
     expect(window.location.href).not.toContain(API_KEY);
     expect(document.documentElement.outerHTML).not.toContain(API_KEY);
+  });
+});
+
+describe('organizations', () => {
+  it('needs only the key when it reads one organization', async () => {
+    openConsole();
+    await screen.findAllByRole('listitem');
+    expect(screen.getByTitle('Organization').textContent).toBe(SAMPLE_ORGANIZATION);
+    expect(screen.queryByRole('button', { name: /^Organization:/ })).toBeNull();
+  });
+
+  it('offers every organization, past the first page, and opens the one picked', async () => {
+    const fetch = openConsole({
+      api: { identity: { organizations: BOTH } },
+      path: '/events?action=issue.created',
+    });
+    await screen.findByRole('heading', { name: 'Choose an organization' });
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(BOTH);
+    fireEvent.click(screen.getByRole('option', { name: OTHER_SAMPLE_ORGANIZATION }));
+    await screen.findByRole('heading', { name: 'Events' });
+    await waitFor(() => {
+      expect(listQueries(fetch).at(-1)).toMatchObject({
+        organization_id: OTHER_SAMPLE_ORGANIZATION,
+        action: 'issue.created',
+      });
+    });
+  });
+
+  it('switches on the same screen and drops what belongs to the one left', async () => {
+    const fetch = openConsole({
+      api: { identity: { organizations: BOTH } },
+      path: `/organizations/${SAMPLE_ORGANIZATION}/events?actor=a&action=issue.created&target_type=issue&target_id=t&event=3`,
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /^Organization:/ }));
+    fireEvent.click(await screen.findByRole('option', { name: OTHER_SAMPLE_ORGANIZATION }));
+    await waitFor(() => {
+      const { limit: _limit, ...query } = listQueries(fetch).at(-1) ?? {};
+      expect(query).toEqual({
+        organization_id: OTHER_SAMPLE_ORGANIZATION,
+        action: 'issue.created',
+        target_type: 'issue',
+      });
+    });
+    expect(screen.getByRole('heading', { name: 'Events' })).toBeTruthy();
+    expect(screen.queryByRole('complementary', { name: 'Open event' })).toBeNull();
+  });
+
+  it('refuses an organization the key cannot read, without asking for its events', async () => {
+    const fetch = openConsole({ path: '/organizations/org_elsewhere/events' });
+    await screen.findByRole('heading', { name: 'This key cannot open that organization' });
+    expect(screen.queryByText('No events yet')).toBeNull();
+    expect(listQueries(fetch)).toHaveLength(0);
+    fireEvent.click(screen.getByRole('option', { name: SAMPLE_ORGANIZATION }));
+    await screen.findAllByRole('listitem');
+  });
+
+  it('shows how to send the first event, and opens the organization once it has one', async () => {
+    let organizations: string[] = [];
+    openConsole({
+      wrap: (sample) => (input, init) =>
+        new URL(new Request(input, init).url).pathname === '/v1/me'
+          ? Promise.resolve(
+              Response.json({ key_id: 'k', name: '', scopes: ['events:read'], organizations }),
+            )
+          : sample(input, init),
+    });
+    const command = await screen.findByLabelText('Command that sends an event');
+    expect(command.textContent).toContain('/v1/events');
+    expect(command.textContent).toContain('$WAXTRAIL_API_KEY');
+    organizations = [SAMPLE_ORGANIZATION];
+    click('Check again');
+    await screen.findAllByRole('listitem');
+  });
+
+  it('leads back to the organization that was open before the keys page', async () => {
+    openConsole({
+      api: { identity: { organizations: BOTH } },
+      path: `/organizations/${OTHER_SAMPLE_ORGANIZATION}/events`,
+    });
+    fireEvent.click(await screen.findByRole('link', { name: 'Keys' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'Events' }));
+    expect(
+      await screen.findByRole('button', { name: `Organization: ${OTHER_SAMPLE_ORGANIZATION}` }),
+    ).toBeTruthy();
+  });
+
+  it('says when the key cannot read events, and opens the keys page if it can', async () => {
+    openConsole({ api: { identity: { scopes: ['org:manage'], organizations: [] } } });
+    await screen.findByRole('heading', { name: 'API keys' });
+    fireEvent.click(screen.getByRole('link', { name: 'Events' }));
+    await screen.findByText('This key cannot read events');
+  });
+});
+
+describe('the key menu', () => {
+  it('flags a key that can change data and suggests a read-only one', async () => {
+    openConsole();
+    await screen.findAllByRole('listitem');
+    expect(screen.getByRole('button', { name: /Console admin/ }).textContent).toContain(
+      'Can write',
+    );
+    const menu = openKeyMenu();
+    expect(menu.textContent).toContain('events:read, events:write, org:manage');
+    expect(menu.textContent).toContain(SAMPLE_ORGANIZATION);
+    expect(menu.textContent).toContain('use a read-only key');
+    expect(document.documentElement.outerHTML).not.toContain(API_KEY.slice(0, 12));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Create a read-only key' }));
+    await screen.findByRole('heading', { name: 'API keys' });
+  });
+
+  it('does not flag a read-only key', async () => {
+    openConsole({ api: { identity: { name: 'Auditor', scopes: ['events:read'] } } });
+    await screen.findAllByRole('listitem');
+    const menu = openKeyMenu();
+    expect(document.body.textContent).not.toContain('Can write');
+    expect(menu.textContent).not.toContain('can change data');
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(1);
   });
 });
 
@@ -249,7 +391,9 @@ describe('events', () => {
   });
 
   it('says so when the organization has no events', async () => {
-    openConsole({ api: { total: 0 } });
+    openConsole({
+      api: { total: 0, identity: { organizations: [SAMPLE_ORGANIZATION] } },
+    });
     await screen.findByText('No events yet');
     expect(passedMarks()).toHaveLength(0);
   });
@@ -304,7 +448,9 @@ describe('events', () => {
     openConsole({ api: { total: 9 }, path: '/events?action=no.such.action&event=4' });
     fireEvent.click(await screen.findByRole('button', { name: /Copy link/ }));
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/events?event=4`);
+      expect(writeText).toHaveBeenCalledWith(
+        `${window.location.origin}/organizations/${SAMPLE_ORGANIZATION}/events?event=4`,
+      );
     });
   });
 });

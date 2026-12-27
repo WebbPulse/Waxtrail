@@ -21,6 +21,7 @@ describe('explaining a failure', () => {
     [401, 'Invalid API key.', /no longer accepted/],
     [403, 'This key lacks events:read.', /^This key lacks events:read\.$/],
     [403, 'This tenant was shredded.', /^This tenant was shredded\.$/],
+    [403, 'Forbidden', /refused before it reached Waxtrail/],
     [409, 'Integrity.', /failed its integrity check/],
     [429, 'Slow down.', /Too many requests/],
     [500, 'Internal Server Error', /had a problem answering/],

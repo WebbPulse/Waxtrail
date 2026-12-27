@@ -2,11 +2,19 @@
  * The console's frame: the product name, the navigation and the page.
  */
 
-import { Button, ThemeToggle } from '@webbpulse/ui';
-import { use } from 'react';
-import { Link, NavLink, Outlet } from 'react-router-dom';
+import { Combobox, ThemeToggle } from '@webbpulse/ui';
+import { use, useState } from 'react';
+import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
 
+import { KeyMenu } from './KeyMenu';
 import { Logo } from './Logo';
+import {
+  carryFilters,
+  EVENTS_PATH,
+  eventsPath,
+  KEYS_PATH,
+  ORGANIZATION_PATTERN,
+} from './organizations';
 import { SessionContext } from '../session';
 import { themeStore } from '../theme-store';
 
@@ -16,14 +24,66 @@ export interface LayoutProps {
   sampleData: boolean;
 }
 
+/** Props of {@link OrganizationSwitch}. */
+interface OrganizationSwitchProps {
+  /** The open organization. */
+  organizationId: string;
+  /** Every organization the key can read. */
+  organizations: readonly string[];
+}
+
 /**
- * Renders the frame around the matched page.
+ * Names the open organization, and switches to another when there is one.
+ *
+ * @param props - The open organization and the choices.
+ * @returns The name or the switch.
+ */
+function OrganizationSwitch({ organizationId, organizations }: OrganizationSwitchProps) {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  if (organizations.length < 2) {
+    return (
+      <p className="wt-org" title="Organization">
+        {organizationId}
+      </p>
+    );
+  }
+  return (
+    <Combobox
+      label="Organizations"
+      aria-label={`Organization: ${organizationId}`}
+      className="wt-org"
+      size="sm"
+      options={organizations.map((id) => ({ value: id, label: id }))}
+      value={organizationId}
+      searchPlaceholder="Search organizations"
+      emptyMessage="No matching organization"
+      onValueChange={(id) => {
+        if (id !== null && id !== organizationId) {
+          void navigate({ pathname: eventsPath(id), search: carryFilters(params).toString() });
+        }
+      }}
+    />
+  );
+}
+
+/**
+ * Renders the frame around the matched page. The Events link leads back to the
+ * organization last open, since the keys page belongs to none.
  *
  * @param props - Whether the events are samples.
  * @returns The frame.
  */
 export function Layout({ sampleData }: LayoutProps) {
   const session = use(SessionContext);
+  const named = useMatch(ORGANIZATION_PATTERN)?.params.organizationId;
+  const organizations = session?.identity.organizations ?? [];
+  const open = named !== undefined && organizations.includes(named) ? named : null;
+  const [last, setLast] = useState<string | null>(null);
+  if (open !== null && open !== last) {
+    setLast(open);
+  }
+  const back = last !== null && organizations.includes(last) ? eventsPath(last) : EVENTS_PATH;
   return (
     <>
       {sampleData ? (
@@ -37,22 +97,16 @@ export function Layout({ sampleData }: LayoutProps) {
         </h1>
         {session ? (
           <nav aria-label="Main">
-            <NavLink to="/events">Events</NavLink>
-            <NavLink to="/keys">Keys</NavLink>
+            <NavLink to={back}>Events</NavLink>
+            <NavLink to={KEYS_PATH}>Keys</NavLink>
           </nav>
         ) : null}
         <div className="wt-top-end">
-          {session ? (
-            <p className="wt-org" title="Organization">
-              {session.organizationId}
-            </p>
-          ) : null}
+          {open === null ? null : (
+            <OrganizationSwitch organizationId={open} organizations={organizations} />
+          )}
           <ThemeToggle store={themeStore} variant="ghost" />
-          {session ? (
-            <Button variant="ghost" size="sm" onClick={session.signOut}>
-              Sign out
-            </Button>
-          ) : null}
+          {session ? <KeyMenu organizationId={open} /> : null}
         </div>
       </header>
       <main>

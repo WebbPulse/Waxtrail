@@ -156,9 +156,74 @@ pre {
   font-family: var(--wt-font-mono);
   font-size: 0.8125rem;
   overflow: hidden;
+  max-width: 16rem;
   margin-right: 0.5rem;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wt-key-trigger {
+  min-width: 0;
+  gap: 0.5rem;
+}
+
+.wt-key-label {
+  overflow: hidden;
+  max-width: 12rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-key-menu {
+  max-width: min(20rem, calc(100vw - 1.5rem));
+  overflow-wrap: anywhere;
+}
+
+.wt-key-warning {
+  color: var(--wp-color-foreground);
+}
+
+.wt-organizations {
+  display: grid;
+  max-width: 34rem;
+  margin: 4rem auto;
+  padding: 0 1.5rem;
+  gap: 1rem;
+  justify-items: start;
+}
+
+.wt-organizations h2 {
+  font-family: var(--wt-font-display);
+  font-size: 1.75rem;
+  font-weight: var(--wt-weight-display);
+  line-height: 1.15;
+}
+
+.wt-organizations > p {
+  color: var(--wp-color-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.wt-organizations pre {
+  max-width: 100%;
+  overflow: auto;
+  padding: 1rem;
+  border: 1px solid var(--wp-color-border);
+  border-radius: var(--wp-radius-md);
+  font-family: var(--wt-font-mono);
+  font-size: 0.8125rem;
+}
+
+.wt-organizations-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.wt-organization-list {
+  width: 100%;
+  border: 1px solid var(--wp-color-border);
+  border-radius: var(--wp-radius-md);
 }
 
 .wt-status {
@@ -809,17 +874,41 @@ pre {
     font-size: 1.75rem;
   }
 
-  .wt-org {
-    display: none;
-  }
-
-  .wt-top-end > button {
-    flex: none;
-  }
-
   .wt-top {
+    height: auto;
+    min-height: 3.5rem;
+    flex-wrap: wrap;
     padding: 0 0.75rem;
-    gap: 1rem;
+    gap: 0 1rem;
+  }
+
+  .wt-top nav {
+    height: 3.5rem;
+  }
+
+  .wt-top-end {
+    display: contents;
+  }
+
+  .wt-top-end > :not(.wt-org, .wt-key-trigger) {
+    margin-left: auto;
+  }
+
+  .wt-org {
+    min-width: 0;
+    max-width: none;
+    flex: 1 1 8rem;
+    margin: 0 0 0.5rem;
+    order: 1;
+  }
+
+  .wt-key-trigger {
+    margin: 0 0 0.5rem auto;
+    order: 1;
+  }
+
+  .wt-key-label {
+    max-width: 6rem;
   }
 
   .wt-sample {

@@ -11,6 +11,9 @@ const MEANINGS: Readonly<Record<number, string>> = {
   429: 'Too many requests. Wait a moment, then try again.',
 };
 
+/** What the network edge says when it refuses a request before the API sees it. */
+const EDGE_REFUSAL = 'Forbidden';
+
 /**
  * Tells whether an error is the API's answer with a given status.
  *
@@ -24,7 +27,7 @@ export function hasStatus(error: unknown, status: number): boolean {
 
 /**
  * Explains a failed request. A 403 keeps the API's detail, which tells a
- * missing scope from a shredded tenant.
+ * missing scope from a shredded tenant, unless it never reached the API.
  *
  * @param error - The error.
  * @param fallback - What to say when the error explains nothing.
@@ -35,6 +38,9 @@ export function explain(error: unknown, fallback: string): string {
     const meaning = MEANINGS[error.status];
     if (meaning) {
       return meaning;
+    }
+    if (error.status === 403 && errorMessage(error, EDGE_REFUSAL) === EDGE_REFUSAL) {
+      return 'This request was refused before it reached Waxtrail. Reload the page, then try again.';
     }
     if (error.status >= 500) {
       return 'Waxtrail had a problem answering. Try again.';

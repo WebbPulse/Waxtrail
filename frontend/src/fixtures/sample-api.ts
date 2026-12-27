@@ -3,6 +3,7 @@
  * review and component tests. Only `vite --mode fixtures` and tests load it.
  */
 
+import type { Identity } from '../api/waxtrail';
 import {
   ApiKeySchema,
   type ApiKey,
@@ -14,6 +15,12 @@ import { computeHash, GENESIS_HASH } from '../viewer/hash';
 
 /** The organization the sample events belong to. */
 export const SAMPLE_ORGANIZATION = 'org_northwind';
+
+/** Another organization, with only a few events. */
+export const OTHER_SAMPLE_ORGANIZATION = 'org_southridge';
+
+/** How many events the other organization has. */
+const OTHER_TOTAL = 12;
 
 /** The most events one verification answers for, as in the API. */
 const VERIFY_PAGE = 500;
@@ -152,15 +159,24 @@ function sampleRecord(seq: number, total: number): SampleRecord {
 /**
  * Links the sample events into one chain, oldest first.
  *
+ * @param organization - The organization they belong to.
  * @param total - How many events there are.
  * @param tamperedAt - The sequence whose record is altered after it was hashed.
  * @returns The events, newest first.
  */
-async function sampleChain(total: number, tamperedAt?: number): Promise<AuditEvent[]> {
+async function sampleChain(
+  organization: string,
+  total: number,
+  tamperedAt?: number,
+): Promise<AuditEvent[]> {
   const events: AuditEvent[] = [];
   let previous = GENESIS_HASH;
   for (let seq = 1; seq <= total; seq += 1) {
-    const record = { ...sampleRecord(seq, total), prev_hash: previous };
+    const record = {
+      ...sampleRecord(seq, total),
+      organization_id: organization,
+      prev_hash: previous,
+    };
     previous = await computeHash(record);
     events.push({
       ...record,
@@ -181,6 +197,8 @@ export interface SampleApiOptions {
   apiKey?: string;
   /** The keys the tenant has. Defaults to a few made-up ones. */
   keys?: readonly ApiKey[];
+  /** What the key says it is, where that differs from the sample admin key. */
+  identity?: Partial<Identity>;
 }
 
 /** What the sample API reads of a new key. */
@@ -255,8 +273,12 @@ export function createSampleFetch({
   brokenAt,
   apiKey,
   keys = SAMPLE_KEYS,
+  identity,
 }: SampleApiOptions = {}): typeof globalThis.fetch {
-  const chain = sampleChain(total, brokenAt);
+  const chains = new Map([
+    [SAMPLE_ORGANIZATION, sampleChain(SAMPLE_ORGANIZATION, total, brokenAt)],
+    [OTHER_SAMPLE_ORGANIZATION, sampleChain(OTHER_SAMPLE_ORGANIZATION, OTHER_TOTAL)],
+  ]);
   let stored = [...keys];
 
   /**
@@ -314,7 +336,6 @@ export function createSampleFetch({
     const to = query.get('to');
     const matching = events.filter(
       (event) =>
-        event.organization_id === query.get('organization_id') &&
         [null, event.actor.id].includes(query.get('actor')) &&
         [null, event.action].includes(query.get('action')) &&
         [null, event.target?.type].includes(query.get('target_type')) &&
@@ -334,15 +355,12 @@ export function createSampleFetch({
    * Answers one event by its sequence.
    *
    * @param events - The events, newest first.
-   * @param query - The request's search parameters.
    * @param seq - The sequence.
    * @returns The event, or a 404.
    */
-  function read(events: readonly AuditEvent[], query: URLSearchParams, seq: number): Response {
+  function read(events: readonly AuditEvent[], seq: number): Response {
     const event = events.find((candidate) => candidate.seq === seq);
-    return event && event.organization_id === query.get('organization_id')
-      ? json(event)
-      : json({ detail: 'Event not found.' }, 404);
+    return event ? json(event) : json({ detail: 'Event not found.' }, 404);
   }
 
   /**
@@ -354,13 +372,13 @@ export function createSampleFetch({
    */
   function verify(events: readonly AuditEvent[], query: URLSearchParams): Response {
     const organization = query.get('organization_id') ?? '';
-    const head = organization === SAMPLE_ORGANIZATION ? total : 0;
+    const head = events.length;
     const from = Number(query.get('from_seq') ?? 1);
     const last = Math.min(Number(query.get('to_seq') ?? head), head);
     const end = Math.min(last, from + VERIFY_PAGE - 1);
     const broken = brokenAt !== undefined && brokenAt >= from && brokenAt <= end;
-    const hashAt = (seq: number): string => events[total - seq]?.hash ?? GENESIS_HASH;
-    const anchored = Math.floor(total / 100) * 100;
+    const hashAt = (seq: number): string => events[head - seq]?.hash ?? GENESIS_HASH;
+    const anchored = Math.floor(head / 100) * 100;
     const body: Verification = {
       ok: !broken,
       organization_id: organization,
@@ -393,18 +411,44 @@ export function createSampleFetch({
     return json(body);
   }
 
+  /**
+   * Answers who the key is, one organization to a page.
+   *
+   * @param query - The request's search parameters.
+   * @returns The key and a page of its organizations.
+   */
+  function identify(query: URLSearchParams): Response {
+    const known = {
+      name: 'Console admin',
+      scopes: ['events:read', 'events:write', 'org:manage'],
+      organizations: total > 0 ? [SAMPLE_ORGANIZATION] : [],
+      ...identity,
+    };
+    const at = Number(query.get('cursor') ?? 0);
+    return json({
+      ...known,
+      key_id: 'key_console',
+      organizations: known.organizations.slice(at, at + 1),
+      ...(at + 1 < known.organizations.length ? { next_cursor: String(at + 1) } : {}),
+    });
+  }
+
   return async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
+    const chain = chains.get(url.searchParams.get('organization_id') ?? '') ?? [];
     if (apiKey !== undefined && request.headers.get('authorization') !== `Bearer ${apiKey}`) {
       return json({ detail: 'Invalid API key.' }, 401);
+    }
+    if (url.pathname === '/v1/me') {
+      return identify(url.searchParams);
     }
     if (url.pathname === '/v1/events') {
       return list(await chain, url.searchParams);
     }
     const [, seq] = /^\/v1\/events\/(\d+)$/.exec(url.pathname) ?? [];
     if (seq !== undefined) {
-      return read(await chain, url.searchParams, Number(seq));
+      return read(await chain, Number(seq));
     }
     if (url.pathname === '/v1/verify') {
       return verify(await chain, url.searchParams);
@@ -418,4 +462,6 @@ export function createSampleFetch({
 }
 
 /** The transport the fixtures mode runs on. */
-export const sampleFetch = createSampleFetch();
+export const sampleFetch = createSampleFetch({
+  identity: { organizations: [SAMPLE_ORGANIZATION, OTHER_SAMPLE_ORGANIZATION] },
+});
