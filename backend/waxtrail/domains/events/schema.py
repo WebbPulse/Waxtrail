@@ -51,7 +51,19 @@ MAX_FUTURE: Final = timedelta(minutes=5)
 """How far after receipt `occurred_at` may lie, to absorb producer clock skew."""
 
 KNOWN_ACTOR_KINDS: Final = frozenset(
-    {"user", "service", "agent", "system", "api_key", "github", "gitlab", "slack", "discord", "linear"}
+    {
+        "user",
+        "service",
+        "agent",
+        "system",
+        "api_key",
+        "workload_identity",
+        "github",
+        "gitlab",
+        "slack",
+        "discord",
+        "linear",
+    }
 )
 """Actor kinds stored without a warning. Any other kind matching the pattern is stored with one."""
 
@@ -105,7 +117,7 @@ class Credential(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: Identifier
-    kind: Literal["api_key", "oauth_client", "integration"]
+    kind: Literal["api_key", "workload_identity", "oauth_client", "integration"]
 
 
 class OnBehalfOf(BaseModel):

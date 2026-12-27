@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from waxtrail.db import repository
 from waxtrail.domains.events.router import event_store
 from waxtrail.domains.events.store import BUSY, StreamHead, head_item
 from waxtrail.domains.events.verify import ChainVerifier
 from waxtrail.domains.events.verify_runs import COMPLETED_ACTION, STREAM_SHRANK
+from waxtrail.domains.workloads.store import WorkloadStore
 from waxtrail.offboarding import shred_tenant
 from waxtrail.sealing import get_keyring
-from waxtrail.settings import reset_settings_cache
+from waxtrail.settings import get_settings, reset_settings_cache
 
 from .tenants import TENANT_A, TENANT_B
 from .test_events_ingest import bearer, make_event, opened, stream_items
@@ -97,9 +100,47 @@ def test_a_run_that_passes_is_stored_listed_and_recorded_once(app_client: TestCl
     assert advance(app_client, caller, run["run_id"]).json() == run
     (event,) = recorded(table)
     assert event["target"] == {"type": "event_stream", "id": "ws_1"}
-    assert event["actor"]["id"] == run["key_id"]
+    key = {"id": run["key_id"], "kind": "api_key"}
+    assert {**event["actor"], "amr": []} == {**key, "amr": [], "credential": key}
     assert event["payload"]["result"] == "passed"
     assert event["payload"]["run_id"] == run["run_id"]
+
+
+def test_a_run_of_a_workload_identity_says_so(app_client: TestClient, table: Table) -> None:
+    """The recorded event names the identity as one, not as an API key."""
+    seed(app_client, 1)
+    body = {"name": "ci", "scopes": ["events:read"], "aws": {"role_arn": "arn:aws:iam::123456789012:role/ci"}}
+    manager = bearer(TENANT_A, ("org:manage", "events:read"))
+    created = app_client.post("/v1/workload-identities", headers=manager, json=body)
+    assert created.status_code == 201, created.text
+    store = WorkloadStore(repository(get_settings()))
+    identity = store.find(created.json()["identity_id"])
+    assert identity is not None
+    token = store.issue(identity, datetime.now(UTC)).plaintext
+
+    run = advance(app_client, {"Authorization": f"Bearer {token}"}).json()
+
+    assert run["key_id"] == identity.identity_id
+    (event,) = recorded(table)
+    caller = {"id": identity.identity_id, "kind": "workload_identity"}
+    assert {**event["actor"], "amr": []} == {**caller, "amr": [], "credential": caller}
+
+
+def test_a_runs_row_expires_and_names_its_key_by_id_alone(app_client: TestClient, table: Table) -> None:
+    """The row goes 400 days after the run started, however long it took, and holds no name a shred would miss."""
+    seed(app_client, 2)
+    small_pages(app_client, 1)
+    caller = bearer(TENANT_A, READ)
+    run = advance(app_client, caller).json()
+    row = {"PK": f"V#{TENANT_A}#ws_1", "SK": run["run_id"]}
+    expiry = int((datetime.fromisoformat(run["started_at"]) + timedelta(days=400)).timestamp())
+
+    first = table.get_item(Key=row).get("Item", {})
+    assert advance(app_client, caller, run["run_id"]).json()["status"] == "passed"
+    last = table.get_item(Key=row).get("Item", {})
+
+    assert [first.get("expires_at"), last.get("expires_at")] == [expiry, expiry]
+    assert "key_name" not in {*first, *last, *run}
 
 
 def test_reading_verify_records_nothing(app_client: TestClient, table: Table) -> None:

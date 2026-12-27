@@ -72,7 +72,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `python -m waxtrail.cli verify`), `POST`/`GET /v1/verify-runs` (same key: record a
   check of one organization's whole chain, a page per call with `run_id` until it is no
   longer `unfinished`, and list them; an ended run is appended to the tenant's
-  `waxtrail` stream), `GET /v1/streams/{organization_id}/proof?date=`
+  `waxtrail` stream, and its row expires after 400 days), `GET /v1/streams/{organization_id}/proof?date=`
   (Bearer API key with `events:read`, the caller's own tenant only: the stream's
   inclusion proof in that day's root with the signed statement and signature, 404
   for no signed root, no leaf or a shredded tenant; the API role reads `roots/*`
@@ -101,7 +101,8 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
   mark `D#<tenant>#<org>`/`D`, recorded filter value
   `F#<tenant>#<org>`/`A#<action>` or `T#<target type>` (`domains/events/facets.py`,
-  put once when new).
+  put once when new), verification run `V#<tenant>#<org>`/`<run id>` with a 400-day
+  TTL (`domains/events/verify_runs.py`).
   `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
   and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
 - **Append-only chain**: events are never updated or deleted; no role holds
