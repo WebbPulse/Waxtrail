@@ -4,7 +4,7 @@
 
 import { createApiClient } from '@webbpulse/api-client';
 import { clearPolledQueryCache } from '@webbpulse/api-client/react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 
 import { createWaxtrailApi, type WaxtrailApi } from './api/waxtrail';
@@ -35,11 +35,25 @@ export interface AppProps {
  */
 export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
   const [session, setSession] = useState<Session | null>(null);
+  const openSessionId = useRef<string | null>(null);
 
   /** Forgets the key and everything read with it. */
   function signOut(): void {
+    openSessionId.current = null;
     clearPolledQueryCache();
     setSession(null);
+  }
+
+  /**
+   * Ends a session whose key the API refused. A late refusal of an earlier
+   * key leaves the session that replaced it open.
+   *
+   * @param id - The session the refused request belongs to.
+   */
+  function endRefusedSession(id: string): void {
+    if (openSessionId.current === id) {
+      signOut();
+    }
   }
 
   /**
@@ -69,7 +83,15 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
     };
     const identity = await createWaxtrailApi(createApiClient(options)).identify();
     const id = crypto.randomUUID();
-    const api = createWaxtrailApi(createApiClient({ ...options, onUnauthorized: signOut }));
+    const api = createWaxtrailApi(
+      createApiClient({
+        ...options,
+        onUnauthorized: () => {
+          endRefusedSession(id);
+        },
+      }),
+    );
+    openSessionId.current = id;
     setSession({
       id,
       identity,

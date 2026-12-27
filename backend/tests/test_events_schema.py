@@ -212,6 +212,8 @@ def test_secret_material_is_redacted_from_free_form_fields() -> None:
         ({"occurred_at": "2026-12-01T11:59:00Z"}, ("occurred_at",)),
         ({"occurred_at": "2026-12-09T12:06:00Z"}, ("occurred_at",)),
         ({"organization_id": "ws#1"}, ("organization_id",)),
+        ({"organization_id": "."}, ("organization_id",)),
+        ({"organization_id": ".."}, ("organization_id",)),
         ({"target": {"type": "is#sue", "id": "1"}}, ("target", "type")),
         ({"dry_run": "yes"}, ("dry_run",)),
         ({"outcome": "maybe"}, ("outcome",)),
