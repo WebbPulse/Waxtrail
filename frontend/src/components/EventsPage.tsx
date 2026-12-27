@@ -19,7 +19,7 @@ import { useTimeZoneChoice } from '../zone';
 import { ChainStatus } from './ChainStatus';
 import { EventFilterForm } from './EventFilterForm';
 import { ExportEvents } from './ExportEvents';
-import { readFilters, toEventFilters, writeFilters } from './filters';
+import { hasLoneTargetId, readFilters, toEventFilters, writeFilters } from './filters';
 import { EVENT_PARAM, eventsPath } from './organizations';
 
 /** How often an open event is read again. It never changes, so rarely. */
@@ -251,6 +251,12 @@ export function EventsPage() {
             setParams(writeFilters(values));
           }}
         />
+        {hasLoneTargetId(params) ? (
+          <p className="wt-filter-note">
+            This link has a target ID but no target type, so it is not applied. Set both under
+            Filters.
+          </p>
+        ) : null}
         <ExportEvents
           key={`${id}-${organizationId}`}
           filters={toEventFilters(applied)}

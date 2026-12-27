@@ -617,6 +617,18 @@ describe('events', () => {
     expect(screen.getAllByText(`In ${zone}`).length).toBeGreaterThan(0);
   });
 
+  it('shows every event as unfiltered, and says why, when a link has a target ID alone', async () => {
+    const fetch = openConsole({
+      path: `/organizations/${SAMPLE_ORGANIZATION}/events?target_id=iss_1`,
+    });
+    await screen.findAllByRole('listitem');
+    screen.getByText(/has a target ID but no target type/);
+    expect(screen.queryByText(/^Filters \(/)).toBeNull();
+    expect(screen.queryByText(/matching events?$/)).toBeNull();
+    expect(listQueries(fetch).at(-1)).not.toHaveProperty('target_id');
+    expect(countQueries(fetch)).toHaveLength(0);
+  });
+
   it('asks for a target type before filtering by target ID', async () => {
     openConsole({ api: { total: 5 } });
     fireEvent.click(await screen.findByText('Filters'));
