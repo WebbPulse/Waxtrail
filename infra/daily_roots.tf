@@ -38,7 +38,7 @@ locals {
       {
         Sid      = "ReadTenantKeks"
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
         Resource = [module.tenant_foundation.key_store_table_arn]
       },
       {

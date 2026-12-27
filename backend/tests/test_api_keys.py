@@ -12,8 +12,10 @@ from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, hash_
 from waxtrail.db import repository
 from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID
 from waxtrail.domains.events.store import BUSY, EVENT_PURPOSE, EventStore, event_bindings, open_record, stream_pk
-from waxtrail.keyring import get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
+
+from .tenants import TENANT_A, TENANT_B
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -110,7 +112,7 @@ def key_events(table: Table, tenant_id: str) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def admin(table: Table) -> dict[str, str]:
-    """Present an admin key for tenant `t_a`, with the tables in place.
+    """Present an admin key for tenant `TENANT_A`, with the tables in place.
 
     Args:
         table: The event table, created with every other table.
@@ -119,7 +121,7 @@ def admin(table: Table) -> dict[str, str]:
         The Authorization header.
     """
     _ = table
-    return bearer("t_a")
+    return bearer(TENANT_A)
 
 
 def test_minted_key_authenticates_ingest(client: TestClient, admin: dict[str, str]) -> None:
@@ -164,7 +166,7 @@ def test_plaintext_is_returned_once_and_only_its_hash_is_stored(client: TestClie
 def test_listing_shows_only_the_callers_tenant(client: TestClient, admin: dict[str, str]) -> None:
     """Tenant A sees its own keys, never tenant B's."""
     mine = create(client, admin).json()
-    other_admin = bearer("t_b")
+    other_admin = bearer(TENANT_B)
     theirs = create(client, other_admin).json()
 
     listed = {key["key_id"] for key in client.get("/v1/api-keys", headers=admin).json()["items"]}
@@ -175,7 +177,7 @@ def test_listing_shows_only_the_callers_tenant(client: TestClient, admin: dict[s
 
 def test_tenant_cannot_revoke_another_tenants_key(client: TestClient, admin: dict[str, str]) -> None:
     """A key id from another tenant is 404, and that key keeps working."""
-    theirs = create(client, bearer("t_b")).json()
+    theirs = create(client, bearer(TENANT_B)).json()
 
     response = client.delete(f"/v1/api-keys/{theirs['key_id']}", headers=admin)
 
@@ -216,7 +218,7 @@ def test_listing_pages_with_a_cursor(client: TestClient, admin: dict[str, str]) 
 
 def test_listing_refuses_another_tenants_cursor(client: TestClient, admin: dict[str, str]) -> None:
     """A cursor minted for one tenant is a 422 for another, never a page of the first tenant's keys."""
-    other_admin = bearer("t_b")
+    other_admin = bearer(TENANT_B)
     for _ in range(2):
         create(client, other_admin)
     cursor = client.get("/v1/api-keys", headers=other_admin, params={"limit": 1}).json()["next_cursor"]
@@ -239,7 +241,7 @@ def test_every_route_needs_a_key(client: TestClient, table: Table) -> None:
 def test_every_route_needs_the_admin_scope(client: TestClient, table: Table) -> None:
     """A key without `org:manage` is 403 on every route."""
     _ = table
-    writer = bearer("t_a", ("events:write",))
+    writer = bearer(TENANT_A, ("events:write",))
 
     assert client.get("/v1/api-keys", headers=writer).status_code == 403
     assert create(client, writer).status_code == 403
@@ -250,7 +252,7 @@ def test_every_route_needs_the_admin_scope(client: TestClient, table: Table) -> 
 def test_minted_key_cannot_exceed_its_minters_scopes(client: TestClient, table: Table) -> None:
     """A key is a delegation: an admin without `events:read` cannot grant it."""
     _ = table
-    narrow_admin = bearer("t_a", ("org:manage", "events:write"))
+    narrow_admin = bearer(TENANT_A, ("org:manage", "events:write"))
 
     assert create(client, narrow_admin, ("events:read",)).status_code == 403
     assert create(client, narrow_admin, ("events:write",)).status_code == 201
@@ -280,14 +282,14 @@ def test_create_and_revoke_are_recorded_in_the_tenants_stream(
     created = create(client, admin, ("events:write", "events:read")).json()
     client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin)
 
-    events = key_events(table, "t_a")
+    events = key_events(table, TENANT_A)
 
     assert [event["action"] for event in events] == ["waxtrail.api_key.created", "waxtrail.api_key.revoked"]
     assert all(event["target"] == {"type": "api_key", "id": created["key_id"], "label": "ingest"} for event in events)
     assert events[0]["payload"] == {"scopes": ["events:read", "events:write"], "expires_at": None}
     assert events[0]["actor"]["kind"] == "api_key"
     assert created["secret"] not in repr(events)
-    assert key_events(table, "t_b") == []
+    assert key_events(table, TENANT_B) == []
 
 
 def test_rotation_replaces_the_key_and_is_recorded(client: TestClient, table: Table, admin: dict[str, str]) -> None:
@@ -300,9 +302,9 @@ def test_rotation_replaces_the_key_and_is_recorded(client: TestClient, table: Ta
     new = rotated.json()
     assert ingest(client, old["secret"]).status_code == 401
     assert ingest(client, new["secret"]).status_code == 200
-    actions = [(event["action"], event["target"]["id"]) for event in key_events(table, "t_a")]
+    actions = [(event["action"], event["target"]["id"]) for event in key_events(table, TENANT_A)]
     assert actions == [("waxtrail.api_key.created", old["key_id"]), ("waxtrail.api_key.rotated", new["key_id"])]
-    assert key_events(table, "t_a")[1]["payload"]["replaces"] == old["key_id"]
+    assert key_events(table, TENANT_A)[1]["payload"]["replaces"] == old["key_id"]
 
 
 def test_unrecorded_change_is_not_made(
@@ -337,5 +339,5 @@ def test_unrecorded_change_is_not_made(
     assert minted.status_code == 503
     assert minted.headers["Retry-After"] == "1"
     assert revoked.status_code == 503
-    assert len(key_store().list_for_tenant("t_a")) == 2
+    assert len(key_store().list_for_tenant(TENANT_A)) == 2
     assert ingest(client, live["secret"]).status_code == 200

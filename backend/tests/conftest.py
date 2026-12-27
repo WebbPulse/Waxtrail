@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
 
 from waxtrail.db import TABLES
-from waxtrail.keyring import reset_keyring_cache
+from waxtrail.sealing import reset_keyring_cache
 from waxtrail.settings import get_settings, reset_settings_cache
 from waxtrail.wiring import build_app
 
