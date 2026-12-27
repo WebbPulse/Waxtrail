@@ -11,6 +11,9 @@ export const EVENTS_PATH = '/events';
 /** The page for the account's keys, which belong to no one organization. */
 export const KEYS_PATH = '/keys';
 
+/** The organization the API records changes to the account's keys in. */
+export const ACCOUNT_ORGANIZATION = 'waxtrail';
+
 /** The addresses that name an organization. */
 export const ORGANIZATION_PATTERN = '/organizations/:organizationId/*';
 
@@ -36,6 +39,17 @@ export function eventsPath(organizationId: string): string {
  */
 export function carryFilters(params: URLSearchParams): URLSearchParams {
   return writeFilters({ ...readFilters(params), actor: '', target_id: '' });
+}
+
+/**
+ * Lists the organizations the account has sent events to. The one the API
+ * writes itself says nothing about whether the account has started.
+ *
+ * @param identity - Who the key is.
+ * @returns The organizations.
+ */
+export function recordedOrganizations(identity: Identity): string[] {
+  return identity.organizations.filter((id) => id !== ACCOUNT_ORGANIZATION);
 }
 
 /**

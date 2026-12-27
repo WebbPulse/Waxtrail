@@ -219,10 +219,45 @@ pre {
   font-size: 0.8125rem;
 }
 
-.wt-organizations-actions {
+.wt-organizations a,
+.wt-missing a {
+  color: var(--wp-color-foreground);
+}
+
+.wt-first-event ol {
+  display: grid;
+  width: 100%;
+  gap: 2rem;
+  padding-left: 1.25rem;
+  list-style: decimal;
+}
+
+.wt-first-event li {
+  min-width: 0;
+}
+
+.wt-first-event li > * + * {
+  margin-top: 0.75rem;
+}
+
+.wt-first-event h3 {
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-code {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.wt-code pre {
+  width: 100%;
+}
+
+.wt-first-event-wait {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .wt-organization-list {

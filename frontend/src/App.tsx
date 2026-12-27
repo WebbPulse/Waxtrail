@@ -4,6 +4,7 @@
 
 import { createApiClient } from '@webbpulse/api-client';
 import { clearPolledQueryCache } from '@webbpulse/api-client/react';
+import { ToastProvider } from '@webbpulse/ui';
 import { useRef, useState } from 'react';
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 
@@ -104,42 +105,44 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
 
   return (
     <SessionContext value={session}>
-      <Routes>
-        <Route element={<Layout sampleData={sampleData} />}>
-          {session ? (
-            <>
-              <Route
-                index
-                element={
-                  <Navigate
-                    to={
-                      canManageKeys(session.identity) && !canReadEvents(session.identity)
-                        ? KEYS_PATH
-                        : EVENTS_PATH
-                    }
-                    replace
-                  />
-                }
-              />
-              <Route path="events" element={<OrganizationsPage />} />
-              <Route path="organizations/:organizationId" element={<OrganizationPage />}>
-                <Route path="events" element={<EventsPage />} />
-              </Route>
-              <Route path="keys" element={<KeysPage />} />
-              <Route
-                path="*"
-                element={
-                  <p className="wt-missing">
-                    Page not found. <Link to={EVENTS_PATH}>Go to events</Link>
-                  </p>
-                }
-              />
-            </>
-          ) : (
-            <Route path="*" element={<SignInPage onSignIn={signIn} />} />
-          )}
-        </Route>
-      </Routes>
+      <ToastProvider>
+        <Routes>
+          <Route element={<Layout sampleData={sampleData} />}>
+            {session ? (
+              <>
+                <Route
+                  index
+                  element={
+                    <Navigate
+                      to={
+                        canManageKeys(session.identity) && !canReadEvents(session.identity)
+                          ? KEYS_PATH
+                          : EVENTS_PATH
+                      }
+                      replace
+                    />
+                  }
+                />
+                <Route path="events" element={<OrganizationsPage />} />
+                <Route path="organizations/:organizationId" element={<OrganizationPage />}>
+                  <Route path="events" element={<EventsPage />} />
+                </Route>
+                <Route path="keys" element={<KeysPage />} />
+                <Route
+                  path="*"
+                  element={
+                    <p className="wt-missing">
+                      Page not found. <Link to={EVENTS_PATH}>Go to events</Link>
+                    </p>
+                  }
+                />
+              </>
+            ) : (
+              <Route path="*" element={<SignInPage onSignIn={signIn} />} />
+            )}
+          </Route>
+        </Routes>
+      </ToastProvider>
     </SessionContext>
   );
 }

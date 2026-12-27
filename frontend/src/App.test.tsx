@@ -263,7 +263,10 @@ describe('sign-in', () => {
         return identityReads === 1 ? sample(input, init) : late;
       },
     });
-    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+    await screen.findByRole('heading', { name: 'No events yet' });
+    await waitFor(() => {
+      expect(identityReads).toBe(2);
+    });
     openKeyMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }));
     const sentBefore = fetch.mock.calls.length;
@@ -365,22 +368,94 @@ describe('organizations', () => {
     await screen.findAllByRole('listitem');
   });
 
-  it('shows how to send the first event, and opens the organization once it has one', async () => {
-    let organizations: string[] = [];
-    openConsole({
+  /**
+   * Opens the console on an account whose organizations the test decides.
+   *
+   * @param identity - What `/v1/me` answers, read afresh on each request.
+   * @returns The transport.
+   */
+  function openAccount(identity: { scopes: string[]; organizations: string[] }) {
+    return openConsole({
       wrap: (sample) => (input, init) =>
         new URL(new Request(input, init).url).pathname === '/v1/me'
-          ? Promise.resolve(
-              Response.json({ key_id: 'k', name: '', scopes: ['events:read'], organizations }),
-            )
+          ? Promise.resolve(Response.json({ key_id: 'k', name: '', ...identity }))
           : sample(input, init),
     });
-    const command = await screen.findByLabelText('Command that sends an event');
-    expect(command.textContent).toContain('/v1/events');
-    expect(command.textContent).toContain('$WAXTRAIL_API_KEY');
-    organizations = [SAMPLE_ORGANIZATION];
-    click('Check again');
+  }
+
+  it('shows how to send the first event, and opens its organization when it arrives', async () => {
+    const identity = { scopes: ['events:read'], organizations: [] as string[] };
+    openAccount(identity);
+    const request = await screen.findByLabelText('Request that sends an event, in curl');
+    expect(request.textContent).toContain('/v1/events');
+    expect(request.textContent).toContain('$WAXTRAIL_API_KEY');
+    expect(screen.queryByRole('button', { name: 'Create an ingest key' })).toBeNull();
+    identity.organizations = [SAMPLE_ORGANIZATION];
+    fireEvent.focus(window);
     await screen.findAllByRole('listitem');
+    await screen.findAllByText('Your first event arrived');
+  });
+
+  it('writes the request in Python and TypeScript too', async () => {
+    openAccount({ scopes: ['events:read'], organizations: [] });
+    for (const language of ['Python', 'TypeScript']) {
+      const tab = await screen.findByRole('tab', { name: language });
+      fireEvent.mouseDown(tab);
+      const request = screen.getByLabelText(`Request that sends an event, in ${language}`);
+      expect(request.textContent).toContain('WAXTRAIL_API_KEY');
+      expect(request.textContent).toContain('/v1/events');
+    }
+  });
+
+  it('puts a key created in the guide into the copied command only', async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const identity = {
+      scopes: ['events:read', 'events:write', 'org:manage'],
+      organizations: [] as string[],
+    };
+    const fetch = openAccount(identity);
+    const command = await screen.findByLabelText('Command that sets the key');
+    expect(command.textContent).toContain('YOUR_API_KEY');
+    click('Create an ingest key');
+    type(/Name/, 'First ingest');
+    click('Create key');
+    await screen.findByText('Copy your new key');
+    identity.organizations = ['waxtrail'];
+    const secret = screen.getByText(/_made_up_secret$/).textContent;
+    click('I have stored it');
+
+    expect(screen.getByLabelText('Command that sets the key').textContent).not.toContain(secret);
+    expect(document.documentElement.outerHTML).not.toContain(secret);
+    click('Copy key command');
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(`export WAXTRAIL_API_KEY='${secret}'`);
+    });
+    const created = fetch.mock.calls
+      .map(([input, init]) => new Request(input, init))
+      .find(({ method }) => method === 'POST');
+    expect(await created?.json()).toMatchObject({ scopes: ['events:write'] });
+    fireEvent.focus(window);
+    await screen.findByRole('link', { name: 'See them' });
+    expect(screen.queryByText('Your first event arrived')).toBeNull();
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('says so when it cannot look for the first event', async () => {
+    let reads = 0;
+    openConsole({
+      api: { identity: { organizations: [] } },
+      wrap: (sample) => (input, init) => {
+        if (new URL(new Request(input, init).url).pathname !== '/v1/me') {
+          return sample(input, init);
+        }
+        reads += 1;
+        return reads === 1
+          ? sample(input, init)
+          : Promise.resolve(Response.json({ detail: 'Down.' }, { status: 500 }));
+      },
+    });
+    await screen.findByText('Could not look for the event. Trying again.');
   });
 
   it('leads back to the organization that was open before the keys page', async () => {

@@ -2,35 +2,21 @@
  * Choosing an organization, and opening the one an address names.
  */
 
-import { Button, ComboboxList, CopyButton, EmptyState } from '@webbpulse/ui';
+import { Button, ComboboxList, EmptyState } from '@webbpulse/ui';
 import { useState } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { explain } from '../api/errors';
 import { OrganizationContext, useSession } from '../session';
-import { canManageKeys, canReadEvents, eventsPath, KEYS_PATH } from './organizations';
-
-/**
- * Builds a command that sends a first event. The key stays a shell variable, so
- * the command is safe to share.
- *
- * @param origin - The API's origin.
- * @returns The command.
- */
-function firstEventCommand(origin: string): string {
-  const event = {
-    organization_id: 'my-organization',
-    action: 'invoice.approved',
-    occurred_at: '$(date -u +%Y-%m-%dT%H:%M:%SZ)',
-    actor: { id: 'user-1', name: 'Ada' },
-  };
-  return [
-    `curl ${origin}/v1/events \\`,
-    '  -H "Authorization: Bearer $WAXTRAIL_API_KEY" \\',
-    "  -H 'Content-Type: application/json' \\",
-    `  -d @- <<EOF\n${JSON.stringify({ events: [event] }, null, 2)}\nEOF`,
-  ].join('\n');
-}
+import { FirstEventArrival, FirstEventGuide } from './FirstEventGuide';
+import {
+  ACCOUNT_ORGANIZATION,
+  canManageKeys,
+  canReadEvents,
+  eventsPath,
+  KEYS_PATH,
+  recordedOrganizations,
+} from './organizations';
 
 /**
  * Reads the key's organizations again, for one that is newer than the sign-in.
@@ -117,43 +103,35 @@ function OrganizationList({ search }: OrganizationListProps) {
 }
 
 /**
- * Opens the key's only organization, or offers a choice of several.
+ * Opens the key's only organization, offers a choice of several, or leads an
+ * account without any to its first event.
  *
  * @returns The page.
  */
 export function OrganizationsPage() {
   const { identity } = useSession();
   const { search } = useLocation();
+  const [recorded] = recordedOrganizations(identity);
+  const [startedEmpty] = useState(recorded === undefined);
   const [only, ...others] = identity.organizations;
   if (!canReadEvents(identity)) {
     return <NoReadScope />;
   }
+  if (recorded === undefined) {
+    return (
+      <FirstEventGuide hasAccountTrail={identity.organizations.includes(ACCOUNT_ORGANIZATION)} />
+    );
+  }
+  if (startedEmpty) {
+    return <FirstEventArrival organizationId={recorded} />;
+  }
   if (only !== undefined && others.length === 0) {
     return <Navigate to={{ pathname: eventsPath(only), search }} replace />;
   }
-  if (only !== undefined) {
-    return (
-      <section className="wt-organizations">
-        <h2>Choose an organization</h2>
-        <OrganizationList search={search} />
-      </section>
-    );
-  }
-  const command = firstEventCommand(window.location.origin);
   return (
     <section className="wt-organizations">
-      <h2>No events yet</h2>
-      <p>
-        An organization appears here once it has an event. Send the first one with a key that holds{' '}
-        <code>events:write</code>:
-      </p>
-      <pre tabIndex={0} aria-label="Command that sends an event">
-        {command}
-      </pre>
-      <div className="wt-organizations-actions">
-        <CopyButton value={command} label="Copy command" variant="outline" />
-        <CheckAgain />
-      </div>
+      <h2>Choose an organization</h2>
+      <OrganizationList search={search} />
     </section>
   );
 }
