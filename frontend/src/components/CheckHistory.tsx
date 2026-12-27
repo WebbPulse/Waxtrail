@@ -51,7 +51,8 @@ export interface CheckHistoryProps {
  * Lists past checks, newest first, reading more as the reader scrolls.
  * Recording one leaves a permanent event, so it is its own button and says so.
  * An unfinished one can be continued here with the key that started it, which is the
- * only key the server accepts for it.
+ * only key the server accepts for it. That button goes away while the check runs, so
+ * focus moves to the progress line.
  * Each opening reads its own list, so a check recorded since is never missing.
  *
  * @param props - The zone and the handlers.
@@ -63,6 +64,7 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
   const [listId, setListId] = useState(() => crypto.randomUUID());
   const [recording, setRecording] = useState<Recording>({ status: 'idle' });
   const running = useRef<AbortController | null>(null);
+  const status = useRef<HTMLParagraphElement>(null);
   const { items, error, hasMore, isLoading, isFetchingNext, retry, sentinelRef } =
     useInfiniteList<CheckRun>({
       queryKey: ['checks', id, organizationId, listId],
@@ -139,7 +141,8 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
             Closing this stops the check. You can continue it from the list later.
           </p>
         ) : null}
-        <p role="status">
+        <p role="status" ref={status} tabIndex={-1}>
+          {recording.status === 'running' && !progress ? 'Checking…' : null}
           {progress
             ? `Checked ${formatNumber(progress.checked)} of ${formatNumber(progress.head_seq)}`
             : null}
@@ -168,6 +171,7 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
                   size="sm"
                   aria-label={`Continue the check started ${when}`}
                   onClick={() => {
+                    status.current?.focus();
                     void record(run.run_id);
                   }}
                 >
