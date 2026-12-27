@@ -437,3 +437,75 @@ def test_a_shredded_tenant_cannot_be_listed(client: TestClient) -> None:
 
     assert response.status_code == 403
     assert response.json()["message"] == TENANT_SHREDDED_QUERY
+
+
+@pytest.mark.parametrize(
+    "match",
+    [
+        {},
+        {"actor": "usr_1"},
+        {"action": "issue.updated"},
+        {"target_type": "issue", "target_id": "ISS-1"},
+        {"target_type": "issue"},
+        {"actor": "usr_1", "action": "issue.updated"},
+        {"actor": "usr_nobody"},
+    ],
+)
+def test_the_total_counts_every_matching_event_not_just_the_page(client: TestClient, match: dict[str, str]) -> None:
+    """The total is exact for any filter set and does not depend on the page's size."""
+    seed(client)
+
+    body = listing(client, limit=1, include_total="true", **match).json()
+
+    assert body["total"] == len(everything(client, **match))
+    assert body["total_is_lower_bound"] is False
+
+
+def test_the_total_of_a_time_range_counts_only_that_range(client: TestClient) -> None:
+    """A listing narrowed only by time counts from its start and up to, not including, its end."""
+    seed(client)
+    window = {"from": at(2).isoformat(), "to": at(5).isoformat()}
+
+    body = listing(client, limit=1, include_total="true", **window).json()
+
+    assert (body["total"], body["total_is_lower_bound"]) == (3, False)
+
+
+def test_a_count_that_runs_out_of_budget_says_it_is_a_lower_bound(client: TestClient) -> None:
+    """A capped count answers what it proved and flags that there may be more."""
+    seed(client)
+    use_query(client, EventQuery(events(), get_keyring(), count_page_budget=2, count_page_size=2))
+
+    body = listing(client, include_total="true").json()
+
+    assert (body["total"], body["total_is_lower_bound"]) == (4, True)
+
+
+def test_the_total_is_left_out_unless_asked_for(client: TestClient) -> None:
+    """The plain listing neither counts nor mentions a total."""
+    seed(client)
+
+    body = listing(client).json()
+
+    assert "total" not in body
+    assert "total_is_lower_bound" not in body
+
+
+def test_the_total_never_counts_another_tenants_events(client: TestClient) -> None:
+    """A tenant with no events counts none, whatever another tenant holds in the same organization id."""
+    seed(client, TENANT_A)
+
+    body = listing(client, TENANT_B, include_total="true").json()
+
+    assert (body["events"], body["total"]) == ([], 0)
+
+
+def test_a_shredded_tenants_matches_cannot_be_counted(client: TestClient) -> None:
+    """A filter that lists nothing still refuses to count once the tenant's key is destroyed."""
+    seed(client)
+    shred_tenant(get_keyring(), events(), TENANT_A)
+
+    response = listing(client, actor="usr_nobody", include_total="true")
+
+    assert response.status_code == 403
+    assert response.json()["message"] == TENANT_SHREDDED_QUERY
