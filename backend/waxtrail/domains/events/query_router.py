@@ -23,6 +23,8 @@ from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
+    from webbpulse.listing import ListTotal
+
     from waxtrail.domains.events.query import EventPage
 
 TENANT_SHREDDED_QUERY = "This tenant's data was shredded, so its events can no longer be read."
@@ -44,10 +46,12 @@ router = APIRouter(prefix="/v1", tags=["events"])
 
 
 class EventListResponse(BaseModel):
-    """One page of events, newest first."""
+    """One page of events, newest first, with how many the listing holds when that was asked for."""
 
     events: list[dict[str, JsonValue]]
     next_cursor: str | None = None
+    total: int | None = None
+    total_is_lower_bound: bool | None = None
 
 
 def event_query() -> EventQuery:
@@ -82,6 +86,7 @@ async def list_events(  # noqa: PLR0913
     occurred_before: Annotated[AwareDatetime | None, Query(alias="to")] = None,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    include_total: Annotated[bool, Query()] = False,
 ) -> EventListResponse:
     """List one organization's events, newest first, narrowed by any of the filters.
 
@@ -97,9 +102,11 @@ async def list_events(  # noqa: PLR0913
         occurred_before: Only events that occurred before this time.
         cursor: The `next_cursor` of the previous page of this listing.
         limit: The most events on the page.
+        include_total: Also count every event the filters match, which reads more of the index.
 
     Returns:
-        The page, with `next_cursor` when more events may follow.
+        The page, with `next_cursor` when more events may follow. With `include_total`, `total`
+        is the number of matching events, or at least that many when `total_is_lower_bound`.
 
     Raises:
         HTTPException: 422 for `target_id` without `target_type` or an empty time range, 400
@@ -123,13 +130,21 @@ async def list_events(  # noqa: PLR0913
         page: EventPage = await run_in_threadpool(
             query.list_events, principal.tenant_id, filters, limit=limit, cursor=cursor
         )
+        total: ListTotal | None = (
+            await run_in_threadpool(query.count_events, principal.tenant_id, filters) if include_total else None
+        )
     except InvalidCursorError as error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_CURSOR) from error
     except OrgShredded as error:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=TENANT_SHREDDED_QUERY) from error
     except UnreadableEventError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_EVENT) from error
-    return EventListResponse(events=page.events, next_cursor=page.cursor)
+    return EventListResponse(
+        events=page.events,
+        next_cursor=page.cursor,
+        total=None if total is None else total.count,
+        total_is_lower_bound=None if total is None else total.is_lower_bound,
+    )
 
 
 @router.get(

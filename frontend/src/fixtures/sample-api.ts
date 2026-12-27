@@ -3,11 +3,16 @@
  * review and component tests. Only `vite --mode fixtures` and tests load it.
  */
 
+import { z } from 'zod';
+
 import type { Identity } from '../api/waxtrail';
 import {
   ApiKeySchema,
+  ExportFormatSchema,
   type ApiKey,
   type AuditEvent,
+  type EventExport,
+  type ExportError,
   type Outcome,
   type Verification,
 } from '../api/schemas';
@@ -197,12 +202,25 @@ export interface SampleApiOptions {
   apiKey?: string;
   /** The keys the tenant has. Defaults to a few made-up ones. */
   keys?: readonly ApiKey[];
+  /** Why every export fails. They succeed when absent. */
+  exportError?: ExportError;
   /** What the key says it is, where that differs from the sample admin key. */
   identity?: Partial<Identity>;
 }
 
 /** What the sample API reads of a new key. */
 const NewKeySchema = ApiKeySchema.pick({ name: true, scopes: true, expires_at: true });
+
+/** What the sample API reads of an export request: a format and the event filters. */
+const NewExportSchema = z.object({ format: ExportFormatSchema }).catchall(z.string());
+
+/** A sample export and what it will finish as. */
+interface SampleExport {
+  /** What the API answers once it has finished. */
+  finished: EventExport;
+  /** How often it has been read. */
+  reads: number;
+}
 
 /** The start of the sample key that a person is signed in with. */
 export const SAMPLE_KEY_PREFIX = 'wax_sample01';
@@ -273,6 +291,7 @@ export function createSampleFetch({
   brokenAt,
   apiKey,
   keys = SAMPLE_KEYS,
+  exportError,
   identity,
 }: SampleApiOptions = {}): typeof globalThis.fetch {
   const chains = new Map([
@@ -280,6 +299,7 @@ export function createSampleFetch({
     [OTHER_SAMPLE_ORGANIZATION, sampleChain(OTHER_SAMPLE_ORGANIZATION, OTHER_TOTAL)],
   ]);
   let stored = [...keys];
+  const exports = new Map<string, SampleExport>();
 
   /**
    * Stores a new sample key and answers with its made-up secret.
@@ -325,16 +345,16 @@ export function createSampleFetch({
   }
 
   /**
-   * Answers one page of the event list.
+   * Picks the events that match a request's filters.
    *
    * @param events - The events, newest first.
-   * @param query - The request's search parameters.
-   * @returns The page.
+   * @param query - The filters, as search parameters.
+   * @returns The matching events, newest first.
    */
-  function list(events: readonly AuditEvent[], query: URLSearchParams): Response {
+  function matching(events: readonly AuditEvent[], query: URLSearchParams): AuditEvent[] {
     const from = query.get('from');
     const to = query.get('to');
-    const matching = events.filter(
+    return events.filter(
       (event) =>
         [null, event.actor.id].includes(query.get('actor')) &&
         [null, event.action].includes(query.get('action')) &&
@@ -343,11 +363,67 @@ export function createSampleFetch({
         (from === null || event.occurred_at >= from) &&
         (to === null || event.occurred_at < to),
     );
+  }
+
+  /**
+   * Starts a sample export, whose file does not exist.
+   *
+   * @param request - The request.
+   * @returns The pending export.
+   */
+  async function startExport(request: Request): Promise<Response> {
+    const { format, ...filters } = NewExportSchema.parse(await request.json());
+    const query = new URLSearchParams(filters);
+    const events = matching(await (chains.get(query.get('organization_id') ?? '') ?? []), query);
+    const id = `01MAY${String(exports.size + 1).padStart(21, '0')}`;
+    exports.set(id, {
+      reads: 0,
+      finished: {
+        export_id: id,
+        ...(exportError
+          ? { status: 'failed', error: exportError }
+          : {
+              status: 'complete',
+              events: events.length,
+              download_url: `https://exports.invalid/${id}.${format}`,
+            }),
+      },
+    });
+    return json({ export_id: id, status: 'pending' }, 202);
+  }
+
+  /**
+   * Answers how a sample export stands: pending when first read, then finished.
+   *
+   * @param id - The export.
+   * @returns The export, or a 404.
+   */
+  function readExport(id: string): Response {
+    const job = exports.get(id);
+    if (!job) {
+      return json(
+        { detail: 'No such export. Exports are deleted a day after they are made.' },
+        404,
+      );
+    }
+    job.reads += 1;
+    return json(job.reads > 1 ? job.finished : { export_id: id, status: 'pending' });
+  }
+
+  /**
+   * Answers one page of the event list.
+   *
+   * @param events - The events, newest first.
+   * @param query - The request's search parameters.
+   * @returns The page.
+   */
+  function list(events: readonly AuditEvent[], query: URLSearchParams): Response {
+    const found = matching(events, query);
     const start = Number(query.get('cursor') ?? 0);
     const end = start + Number(query.get('limit') ?? 50);
     return json({
-      events: matching.slice(start, end),
-      next_cursor: end < matching.length ? String(end) : null,
+      events: found.slice(start, end),
+      next_cursor: end < found.length ? String(end) : null,
     });
   }
 
@@ -452,6 +528,13 @@ export function createSampleFetch({
     }
     if (url.pathname === '/v1/verify') {
       return verify(await chain, url.searchParams);
+    }
+    if (url.pathname === '/v1/exports') {
+      return startExport(request);
+    }
+    const [, exportId] = /^\/v1\/exports\/([^/]+)$/.exec(url.pathname) ?? [];
+    if (exportId !== undefined) {
+      return readExport(exportId);
     }
     const [, keyId] = /^\/v1\/api-keys(?:\/([^/]+))?/.exec(url.pathname) ?? [];
     if (url.pathname.startsWith('/v1/api-keys')) {

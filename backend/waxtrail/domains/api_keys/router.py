@@ -6,7 +6,8 @@ tenant id. Managing keys needs `org:manage`, the shared tenancy permission the `
 create, rotate and revoke is first recorded as an audit event in the tenant's stream, and the
 key is written or revoked only once that event is stored. Revoking a key also revokes every
 live key it minted and removes the workload identities they registered, so a leaked admin key
-leaves no way in behind.
+leaves no way in behind. The key is closed before that, so it can create nothing more while
+its revocation runs, and what it left is looked for once more after it is revoked.
 
 A revocation is the one change that goes ahead unrecorded, and only when the tenant's
 encryption key can never seal the event: a leaked key must always be revocable. The missing
@@ -32,7 +33,7 @@ from waxtrail.domains.api_keys.audit import record_key_event
 from waxtrail.domains.api_keys.lineage import descended_from, minted_by
 from waxtrail.domains.events.auth import Principal, api_key_store, authenticate, workload_store
 from waxtrail.domains.events.router import event_store
-from waxtrail.domains.workloads.changes import remove
+from waxtrail.domains.workloads.changes import remove, require_open
 from waxtrail.metrics import METRIC_NAMESPACE, UNRECORDED_METRIC
 from waxtrail.sealing import UnreadableTenantKeyError
 from waxtrail.settings import get_settings
@@ -132,9 +133,10 @@ async def append_revocation(change: ApiKeyEvent) -> None:
 
 
 async def remove_identities(change: ApiKeyEvent, keys: Sequence[ApiKeyRecord]) -> None:
-    """Remove the workload identities a revoked key and its descendants registered.
+    """Close a revoked key and its descendants, then remove the workload identities they registered.
 
-    Expired descendants count too: an identity outlives the key that registered it.
+    Closing comes first, so no identity can be registered after they are listed. Expired
+    descendants count too: an identity outlives the key that registered it.
 
     Args:
         change: The revocation about to be made.
@@ -147,10 +149,48 @@ async def remove_identities(change: ApiKeyEvent, keys: Sequence[ApiKeyRecord]) -
     key_ids = {record.revoke_handle for record in descended_from(change.record, keys, caller_id=caller_id)}
     key_ids.add(change.record.revoke_handle)
     workloads = workload_store()
+    for key_id in key_ids:
+        await run_in_threadpool(workloads.close_key, change.tenant_id, key_id, datetime.now(UTC))
     for identity in await run_in_threadpool(workloads.registered_by, change.tenant_id, key_ids):
         await run_in_threadpool(
             partial(remove, workloads, event_store(), identity, actor_id=caller_id or change.principal.user_id)
         )
+
+
+async def revoke_descendants(change: ApiKeyEvent) -> None:
+    """Revoke everything a revoked key leaves behind: the identities and the keys it created.
+
+    Args:
+        change: The revocation.
+
+    Raises:
+        HTTPException: 503 with `Retry-After` when the tenant's stream was too busy.
+    """
+    store = api_key_store()
+    keys = await run_in_threadpool(store.list_for_tenant, change.tenant_id)
+    await remove_identities(change, keys)
+    for minted in minted_by(change.record, keys, caller_id=change.principal.created_by, now=datetime.now(UTC)):
+        await append_revocation(replace(change, record=minted))
+        await run_in_threadpool(store.revoke, minted.key_hash)
+
+
+async def finish_change(change: ApiKeyEvent) -> None:
+    """Catch what raced a revocation, once the shared router has made a change.
+
+    A revocation looks again for what the key created while it was being revoked. A key minted
+    by one whose revocation began meanwhile is revoked itself.
+
+    Args:
+        change: The change just made.
+    """
+    if change.change == "revoked":
+        await revoke_descendants(change)
+        return
+    minter_id = change.principal.created_by
+    if minter_id is None or not await run_in_threadpool(workload_store().is_closed, change.tenant_id, minter_id):
+        return
+    await run_in_threadpool(api_key_store().revoke, change.record.key_hash)
+    await append_revocation(replace(change, change="revoked", previous=None))
 
 
 async def record_change(change: ApiKeyEvent) -> None:
@@ -163,17 +203,15 @@ async def record_change(change: ApiKeyEvent) -> None:
         change: The change about to be made.
 
     Raises:
-        HTTPException: 503 with `Retry-After` when the tenant's stream was too busy.
+        HTTPException: 401 when a key being revoked asks for a new one, or 503 with
+            `Retry-After` when the tenant's stream was too busy.
     """
     if change.change == "revoked":
-        store = api_key_store()
-        keys = await run_in_threadpool(store.list_for_tenant, change.tenant_id)
-        await remove_identities(change, keys)
-        for minted in minted_by(change.record, keys, caller_id=change.principal.created_by, now=datetime.now(UTC)):
-            await append_revocation(replace(change, record=minted))
-            await run_in_threadpool(store.revoke, minted.key_hash)
+        await revoke_descendants(change)
         await append_revocation(change)
         return
+    if change.principal.created_by is not None:
+        await run_in_threadpool(require_open, workload_store(), change.tenant_id, change.principal.created_by)
     await append_change(change)
 
 
@@ -190,6 +228,7 @@ def build_router() -> APIRouter:
             principal=key_manager,
             scopes=GRANTABLE_SCOPES,
             before_change=record_change,
+            on_change=finish_change,
         )
     )
     return mounted

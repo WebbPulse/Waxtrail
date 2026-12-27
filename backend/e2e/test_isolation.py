@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 from webbpulse.e2e.isolation import IsolationCase, SeededResource, Tenant, assert_isolated, run_isolation
 from webbpulse.tenancy.core import Org, parse_org_id
 
-from e2e.isolation_tenants import ORGANIZATION_ID, STAGING_SSM_PREFIX, TENANT_PARAMETERS
+from e2e.isolation_tenants import ORGANIZATION_ID, SHARED_ACTION, STAGING_SSM_PREFIX, TENANT_PARAMETERS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -158,7 +158,8 @@ def tenant_markers(tenant: ProbeTenant) -> tuple[str, ...]:
         tenant: The tenant.
 
     Returns:
-        Its event ids and hashes, its stream head hash, and its key ids and prefixes.
+        Its event ids and hashes, its stream head hash, its key ids and prefixes, and the
+        actions and target types only it recorded.
     """
     client = tenant.client
     events = strings_at(body(client.get("/v1/events", params=ORGANIZATION_QUERY))["events"], "id", "hash")
@@ -169,7 +170,15 @@ def tenant_markers(tenant: ProbeTenant) -> tuple[str, ...]:
     head = body(client.get("/v1/verify", params=ORGANIZATION_QUERY))["head"]
     head_hash = head.get("hash") if isinstance(head, dict) else None
     keys = strings_at(body(client.get("/v1/api-keys"))["items"], "key_id", "prefix")
-    return (*events, *keys, *([head_hash] if isinstance(head_hash, str) else []))
+    facets = body(client.get("/v1/facets", params=ORGANIZATION_QUERY))
+    recorded = [
+        value
+        for name in ("actions", "target_types")
+        if isinstance(values := facets[name], list)
+        for value in values
+        if isinstance(value, str) and value != SHARED_ACTION
+    ]
+    return (*events, *keys, *recorded, *([head_hash] if isinstance(head_hash, str) else []))
 
 
 @pytest.fixture(scope="module")

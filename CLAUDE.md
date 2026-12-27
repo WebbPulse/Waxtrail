@@ -63,7 +63,8 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   the service records those),
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
-  first, cursor sealed under the tenant KEK), `GET /v1/events/{seq}` (one
+  first, cursor sealed under the tenant KEK; `include_total=true` adds `total` and
+  `total_is_lower_bound`), `GET /v1/events/{seq}` (one
   event of one organization, same key and integrity check),
   `GET /v1/facets` (same key: one organization's recorded actions and target types,
   at most 500 of each with `truncated`), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own

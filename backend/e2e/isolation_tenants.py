@@ -15,3 +15,6 @@ TENANT_PARAMETERS: Final = ("tenant-c", "tenant-d")
 
 ORGANIZATION_ID: Final = "isolation-e2e"
 """The organization both test tenants record their seed events under."""
+
+SHARED_ACTION: Final = "isolation.seeded"
+"""The action tenants provisioned before AUDIT-103 all recorded, which therefore proves no leak."""

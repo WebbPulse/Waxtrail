@@ -198,10 +198,10 @@ def event_for(tenant_id: str) -> dict[str, JsonValue]:
     return {
         "organization_id": SHARED_ORGANIZATION_ID,
         "idempotency_key": SHARED_IDEMPOTENCY_KEY,
-        "action": "document.shared",
+        "action": f"document.shared_{tenant_id.lower()}",
         "occurred_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
         "actor": {"id": f"usr-{tenant_id.lower()}", "name": f"Actor of {tenant_id}"},
-        "target": {"type": "document", "id": f"doc-{tenant_id.lower()}"},
+        "target": {"type": f"document_{tenant_id.lower()}", "id": f"doc-{tenant_id.lower()}"},
         "payload": {"marker": f"payload-{secrets.token_hex(8)}"},
         "reason": f"reason-{secrets.token_hex(8)}",
     }
@@ -226,7 +226,7 @@ def text_markers(event: Mapping[str, JsonValue]) -> tuple[str, ...]:
             pending.extend(value)
         elif isinstance(value, dict):
             pending.extend(value.values())
-    shared = {SHARED_ORGANIZATION_ID, SHARED_IDEMPOTENCY_KEY, "document.shared", "document"}
+    shared = {SHARED_ORGANIZATION_ID, SHARED_IDEMPOTENCY_KEY}
     return tuple(marker for marker in found if marker not in shared)
 
 

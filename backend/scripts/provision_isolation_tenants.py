@@ -99,11 +99,14 @@ class SsmParameters:
         )
 
 
-def record_seed_event(api: httpx.Client, api_key: str) -> None:
+def record_seed_event(api: httpx.Client, tenant_id: str, api_key: str) -> None:
     """Record the one event the suite reads back as the tenant's own.
+
+    Its action and target type name the tenant, so another tenant's facets carrying either is a leak.
 
     Args:
         api: A client whose base URL is the API's.
+        tenant_id: The tenant.
         api_key: The tenant's key.
 
     Raises:
@@ -111,9 +114,10 @@ def record_seed_event(api: httpx.Client, api_key: str) -> None:
     """
     event = {
         "organization_id": ORGANIZATION_ID,
-        "action": "isolation.seeded",
+        "action": f"isolation.seeded_{tenant_id.lower()}",
         "occurred_at": datetime.now(UTC).isoformat(),
         "actor": {"id": "isolation-e2e"},
+        "target": {"type": f"tenant_{tenant_id.lower()}", "id": "isolation-e2e"},
     }
     response = api.post("/v1/events", headers={"Authorization": f"Bearer {api_key}"}, json={"events": [event]})
     if response.status_code != HTTPStatus.OK or response.json()["results"][0]["status"] != "created":
@@ -147,7 +151,7 @@ def provision(name: str, parameters: Parameters, store: ApiKeyStore, api: httpx.
         store=store,
     )
     try:
-        record_seed_event(api, minted.plaintext)
+        record_seed_event(api, tenant_id, minted.plaintext)
         parameters.create(name, json.dumps({"tenant_id": tenant_id, "api_key": minted.plaintext}))
     except BaseException:
         store.revoke(minted.record.key_hash)

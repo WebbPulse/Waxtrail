@@ -6,10 +6,15 @@ Both live in the event table, which the API may add to but never update or delet
 | --- | --- | --- |
 | Identity | `T#<tenant>` | `W#<identity_id>` |
 | Token | `K#<sha256 of the token>` | `K` |
+| Closed key | `T#<tenant>` | `X#<api key id>` |
 
 An identity id carries its tenant's id, so the exchange reads one item and can never land in
 another tenant. Removing an identity replaces it with a mark that DynamoDB expires, and a
 token is honoured only while its identity is live, so a removal ends its tokens at once.
+
+An API key is closed before the identities it registered are looked up for removal, and an
+identity is stored only in a transaction that finds its key open. So a registration racing
+its key's revocation is either seen and removed or refused, never left behind.
 
 A token is 32 random bytes, returned once and stored only as its hash. DynamoDB may keep an
 expired item for days, so expiry is always checked here as well.
@@ -25,7 +30,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Final
 
 from boto3.dynamodb.conditions import Attr, Key
-from webbpulse.dynamodb import ConditionFailed
+from webbpulse.dynamodb import ConditionFailed, TransactionCanceled, retry_transaction
 from webbpulse.identity.workload import OidcTrust
 
 from waxtrail.db import TTL_ATTRIBUTE
@@ -40,6 +45,9 @@ if TYPE_CHECKING:
 IDENTITY_PREFIX: Final = "W#"
 """The sort-key prefix of a workload identity in its tenant's partition."""
 
+CLOSED_PREFIX: Final = "X#"
+"""The sort-key prefix of the mark on an API key being revoked, in its tenant's partition."""
+
 TOKEN_PK_PREFIX: Final = "K#"  # noqa: S105
 """The partition-key prefix of a token, followed by its hash."""
 
@@ -53,7 +61,7 @@ TOKEN_LIFETIME: Final = timedelta(minutes=15)
 """How long a token works for."""
 
 REMOVED_RETENTION: Final = timedelta(days=30)
-"""How long a removed identity's mark is kept before DynamoDB expires it."""
+"""How long a removed identity's or a closed key's mark is kept before DynamoDB expires it."""
 
 IDENTITY_ID_PATTERN: Final = r"^wid_[0-9A-HJKMNP-TV-Z]{26}_[0-9a-f]{32}$"
 """The shape of an identity id: its tenant's id and 128 random bits."""
@@ -61,6 +69,10 @@ IDENTITY_ID_PATTERN: Final = r"^wid_[0-9A-HJKMNP-TV-Z]{26}_[0-9a-f]{32}$"
 _REMOVED_AT: Final = "removed_at"
 
 _IDENTITY_ID: Final = re.compile(IDENTITY_ID_PATTERN)
+
+
+class KeyClosedError(Exception):
+    """The API key asking is being revoked, so nothing may be created with it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,12 +175,48 @@ class WorkloadStore:
         self._repo = repository
 
     def add(self, identity: WorkloadIdentity) -> None:
-        """Register an identity.
+        """Register an identity, unless the API key registering it is being revoked.
 
         Args:
             identity: The identity, with a fresh id.
+
+        Raises:
+            KeyClosedError: The key was closed first, so nothing was stored.
+            TransactionCanceled: The write kept losing to contention, so nothing was stored.
         """
-        self._repo.put(_identity_item(identity), condition=Attr("PK").not_exists())
+        absent = Attr("PK").not_exists()
+        actions = [
+            self._repo.put_action(_identity_item(identity), condition=absent),
+            self._repo.condition_check(_closed_key(identity.tenant_id, identity.created_by), condition=absent),
+        ]
+        try:
+            retry_transaction(lambda: self._repo.transact_write(actions))
+        except TransactionCanceled as cancelled:
+            if cancelled.conditional_check_failed:
+                raise KeyClosedError from cancelled
+            raise
+
+    def close_key(self, tenant_id: str, key_id: str, now: datetime) -> None:
+        """Stop an API key from creating anything more, ahead of its revocation.
+
+        Args:
+            tenant_id: The tenant.
+            key_id: The id of the key.
+            now: The current time.
+        """
+        self._repo.put({**_closed_key(tenant_id, key_id), TTL_ATTRIBUTE: int((now + REMOVED_RETENTION).timestamp())})
+
+    def is_closed(self, tenant_id: str, key_id: str) -> bool:
+        """Tell whether an API key's revocation has begun.
+
+        Args:
+            tenant_id: The tenant.
+            key_id: The id of the key.
+
+        Returns:
+            True when the key was closed.
+        """
+        return self._repo.get(_closed_key(tenant_id, key_id), consistent=True) is not None
 
     def find(self, identity_id: str) -> WorkloadIdentity | None:
         """Read a live identity by its id alone.
@@ -278,6 +326,19 @@ def _identity_key(identity_id: str) -> Item:
     """
     tenant_id = identity_id.split("_")[1]
     return {"PK": f"{TENANT_PREFIX}{tenant_id}", "SK": f"{IDENTITY_PREFIX}{identity_id}"}
+
+
+def _closed_key(tenant_id: str, key_id: str) -> Item:
+    """Build the key of the mark on an API key being revoked.
+
+    Args:
+        tenant_id: The tenant.
+        key_id: The id of the API key.
+
+    Returns:
+        The primary key.
+    """
+    return {"PK": f"{TENANT_PREFIX}{tenant_id}", "SK": f"{CLOSED_PREFIX}{key_id}"}
 
 
 def _token_key(plaintext: str) -> Item:

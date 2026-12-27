@@ -340,6 +340,53 @@ pre {
   grid-column: 1 / -1;
 }
 
+.wt-export-start {
+  display: flex;
+  padding-block: 0.75rem;
+  justify-content: flex-end;
+}
+
+.wt-export {
+  margin-block: 0.75rem;
+}
+
+.wt-export > div:first-child {
+  min-width: 0;
+  flex: 1 1 18rem;
+}
+
+.wt-export-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.wt-export-scope,
+.wt-export-proof {
+  color: var(--wp-color-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.wt-export-filters {
+  display: grid;
+  margin: 0;
+  gap: 0.375rem;
+}
+
+.wt-export-filters > div {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: 7rem minmax(0, 1fr);
+}
+
+.wt-export-filters dt {
+  color: var(--wp-color-muted-foreground);
+}
+
+.wt-export-filters dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .wt-day {
   position: sticky;
   z-index: 2;
