@@ -24,6 +24,27 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "parent_dns"
+}
+
+override_data {
+  target          = module.api_lambda.data.aws_lambda_function.api_live
+  override_during = plan
+  values = {
+    version = "$LATEST"
+  }
+}
+
+override_resource {
+  target          = aws_route53_zone.apex
+  override_during = plan
+  values = {
+    zone_id      = "Z09119392KWZHXQM8H1D2"
+    name_servers = ["ns-1.awsdns-00.com"]
+  }
+}
+
 override_module {
   target          = module.dynamodb
   override_during = plan
