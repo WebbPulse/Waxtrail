@@ -89,7 +89,9 @@ FLOAT_EXACT_LIMIT: Final = 2**53
 ActionName = Annotated[str, StringConstraints(max_length=128, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$")]
 ActorKind = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
 IdempotencyKey = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")]
-OrganizationId = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[^#]+$")]
+OrganizationId = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^([^#]*[^#.][^#]*|\.{3,})$")]
+"""An organization's id, except `.` and `..`, which any URL naming the organization would drop as path segments."""
+
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 Label = Annotated[str, StringConstraints(max_length=256)]
 TraceField = Annotated[str, StringConstraints(min_length=1, max_length=128)]
