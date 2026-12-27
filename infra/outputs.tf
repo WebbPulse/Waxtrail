@@ -102,3 +102,18 @@ output "staging_zone_name_servers" {
   description = "Name servers of the staging.<domain_name> zone, the values of its NS delegation in the parent; null whenever staging_zone_id is"
   value       = module.staging_dns.name_servers
 }
+
+output "staging_access_gate_header_name" {
+  description = "Header a direct caller of the staging API sends the origin verification value in, x-origin-verify; null when the gate is off"
+  value       = one(module.staging_access_gate[*].origin_verify_header_name)
+}
+
+output "staging_access_gate_ssm_parameter_name" {
+  description = "SSM SecureString holding the staging gate's origin verification value, the value of the e2e gate-ssm-parameter input; null when the gate is off"
+  value       = one(module.staging_access_gate[*].origin_verify_ssm_parameter_name)
+}
+
+output "staging_access_gate_user_pool_id" {
+  description = "Cognito user pool of the staging access gate's allowed users; null when the gate is off"
+  value       = one(module.staging_access_gate[*].user_pool_id)
+}

@@ -161,3 +161,20 @@ variable "stripe_api_key" {
     error_message = "stripe_api_key is in the wrong mode: staging takes a test-mode rk_test_ key and production a live-mode rk_live_ key."
   }
 }
+
+variable "staging_access_gate" {
+  description = "Put the staging HTTP API behind the shared staging access gate, whose REQUEST authorizer admits only callers presenting the x-origin-verify value it keeps in SSM (or the gate's signed session cookies). Tenant API keys are still checked by the application behind it. WebbPulse-Platform sets this on the staging workspace only; production never receives it and every gate resource is skipped there."
+  type        = bool
+  default     = false
+}
+
+variable "staging_access_users" {
+  description = "Email addresses allowed through the staging access gate; each becomes a Cognito user of the gate's user pool. WebbPulse-Platform sets this on the staging workspace only; production never receives it."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !var.staging_access_gate || length(var.staging_access_users) > 0
+    error_message = "staging_access_users must list at least one email when staging_access_gate is true. An empty list is a gate nobody can open."
+  }
+}

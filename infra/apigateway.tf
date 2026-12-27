@@ -10,6 +10,8 @@ locals {
     "DELETE /v1/api-keys/{key_id}",
     "POST /v1/api-keys/{key_id}/rotate",
   ]
+
+  staging_gate_exempt_routes = ["POST /v1/events"]
 }
 
 module "api" {
@@ -24,7 +26,14 @@ module "api" {
 
   default_integration = null
 
-  routes = { for route_key in local.api_routes : route_key => { integration = "api" } }
+  routes = {
+    for route_key in local.api_routes : route_key => {
+      integration        = "api"
+      authorization_type = contains(local.staging_gate_exempt_routes, route_key) ? "NONE" : null
+    }
+  }
+
+  authorizer_id = local.staging_gate_enabled ? module.staging_access_gate[0].http_api_authorizer_id : null
 
   throttling_burst_limit = 200
   throttling_rate_limit  = 100
