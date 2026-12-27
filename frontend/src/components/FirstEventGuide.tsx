@@ -9,7 +9,7 @@ import { Link, Navigate } from 'react-router-dom';
 
 import { ScopeSchema, type MintedKey } from '../api/schemas';
 import { useSession } from '../session';
-import { firstEventSnippets, keyCommand } from './first-event';
+import { firstEventSnippets, KEY_COMMAND } from './first-event';
 import { CreateKeyDialog, SecretDialog } from './KeyDialogs';
 import { ACCOUNT_ORGANIZATION, canManageKeys, eventsPath } from './organizations';
 
@@ -25,8 +25,6 @@ interface CodeBlockProps {
   label: string;
   /** What to show. */
   code: string;
-  /** What to copy, where that differs from what is shown. */
-  copied?: string;
   /** What the copy button copies, in a word or two. */
   subject: string;
 }
@@ -37,13 +35,13 @@ interface CodeBlockProps {
  * @param props - The code and its names.
  * @returns The block.
  */
-function CodeBlock({ label, code, copied = code, subject }: CodeBlockProps) {
+function CodeBlock({ label, code, subject }: CodeBlockProps) {
   return (
     <div className="wt-code">
       <pre tabIndex={0} role="region" aria-label={label}>
         {code}
       </pre>
-      <CopyButton value={copied} subject={subject} variant="outline" size="sm" />
+      <CopyButton value={code} subject={subject} variant="outline" size="sm" />
     </div>
   );
 }
@@ -65,16 +63,10 @@ interface KeyStepProps {
 function KeyStep({ minted, onCreate }: KeyStepProps) {
   const { identity } = useSession();
   const canCreate = canManageKeys(identity) && identity.scopes.includes(INGEST_SCOPE);
-  const command = keyCommand(minted);
   return (
     <li>
       <h3>Put an ingest key in your terminal</h3>
-      {minted !== null ? (
-        <p>
-          The copied command holds your new key. It is gone from this page once you leave or reload
-          it.
-        </p>
-      ) : canCreate ? (
+      {minted !== null ? null : canCreate ? (
         <>
           <p>
             Create a key that can only send events, or use one you have that holds{' '}
@@ -90,12 +82,17 @@ function KeyStep({ minted, onCreate }: KeyStepProps) {
           one.
         </p>
       )}
-      <CodeBlock
-        label="Command that sets the key"
-        code={command.shown}
-        copied={command.copied}
-        subject="key command"
-      />
+      <p>The command asks for the key without showing it or saving it in your shell history.</p>
+      <CodeBlock label="Command that sets the key" code={KEY_COMMAND} subject="key command" />
+      {minted !== null ? (
+        <>
+          <p>
+            Run it, then copy your new key and paste it at the prompt. The key is gone from this
+            page once you leave or reload it.
+          </p>
+          <CopyButton value={minted.secret} subject="new key" variant="outline" size="sm" />
+        </>
+      ) : null}
     </li>
   );
 }

@@ -3,8 +3,6 @@
  * the requests themselves are safe to share.
  */
 
-import type { MintedKey } from '../api/schemas';
-
 /** The languages the request is written in. */
 export type SnippetLanguage = 'curl' | 'python' | 'typescript';
 
@@ -18,28 +16,12 @@ export interface Snippet {
   code: string;
 }
 
-/** The command that puts a key in the shell, as shown and as copied. */
-export interface KeyCommand {
-  /** What the page shows, which never holds a whole key. */
-  shown: string;
-  /** What the copy button copies. */
-  copied: string;
-}
-
 /**
- * Builds the command that puts the key in the shell.
- *
- * @param minted - The key just created here, or null to leave a placeholder.
- * @returns The command.
+ * Asks for the key without showing it and puts it in the shell, in bash and zsh.
+ * It never holds the key, because shells save the commands they run.
  */
-export function keyCommand(minted: MintedKey | null): KeyCommand {
-  const command = (value: string): string => `export WAXTRAIL_API_KEY='${value}'`;
-  if (minted === null) {
-    const placeholder = command('YOUR_API_KEY');
-    return { shown: placeholder, copied: placeholder };
-  }
-  return { shown: command(`${minted.prefix}…`), copied: command(minted.secret) };
-}
+export const KEY_COMMAND =
+  "printf 'API key: '; read -rs WAXTRAIL_API_KEY; export WAXTRAIL_API_KEY; echo";
 
 /**
  * Writes the request that sends a first event, in each language. Python and
