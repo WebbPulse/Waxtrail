@@ -18,6 +18,22 @@ locals {
   ]
 
   staging_gate_exempt_routes = ["POST /v1/events"]
+
+  api_host = local.environment_zone_enabled ? "api.${local.environment_domain}" : null
+}
+
+module "api_certificate" {
+  source  = "terraform.webbpulse.com/WebbPulse/platform-modules/aws//modules/acm-certificate"
+  version = "2.97.0"
+
+  providers = {
+    aws         = aws
+    aws.records = aws
+  }
+
+  enabled     = local.environment_zone_enabled
+  domain_name = "api.${local.environment_domain}"
+  zone_id     = local.environment_zone_id
 }
 
 module "api" {
@@ -47,6 +63,11 @@ module "api" {
   access_log_retention_days = local.request_log_retention_days
 
   lambda_permission_statement_id = "AllowAPIGatewayInvoke"
+
+  domain_name        = local.api_host
+  certificate_arn    = local.environment_zone_enabled ? module.api_certificate.certificate_arn : null
+  zone_id            = local.environment_zone_enabled ? local.environment_zone_id : null
+  dns_record_enabled = local.environment_zone_enabled
 
   access_log_format = {
     requestId               = "$context.requestId"

@@ -44,13 +44,15 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
   /**
    * Tries the credentials and starts a session when the API accepts the key.
    * A 409 still opens one: the key is good, and the reader needs the chain check.
+   * Requests carry the console's own cookies, because the staging access gate
+   * reads its sign-in from one. The API itself reads only the key.
    *
    * @param credentials - The key and the organization.
    */
   async function signIn({ apiKey, organizationId }: Credentials): Promise<void> {
     const options = {
       baseUrl: apiBaseUrl,
-      credentials: 'omit' as const,
+      credentials: 'same-origin' as const,
       getAuthToken: () => apiKey,
       ...(fetch ? { fetch } : {}),
     };

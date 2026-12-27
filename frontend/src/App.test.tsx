@@ -157,6 +157,13 @@ describe('sign-in', () => {
     expect(screen.queryByRole('heading', { name: 'Events' })).toBeNull();
   });
 
+  it('sends its cookies to its own origin, so the staging gate sees the sign-in', async () => {
+    const fetch = openConsole();
+    await screen.findAllByRole('listitem');
+    const modes = fetch.mock.calls.map(([input, init]) => new Request(input, init).credentials);
+    expect(new Set(modes)).toEqual(new Set(['same-origin']));
+  });
+
   it('forgets the session on sign-out', async () => {
     openConsole();
     await screen.findAllByText('120');
