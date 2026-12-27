@@ -91,7 +91,7 @@ jobs:
       aws-region: us-west-2
 
   publish-scheduled-jobs:
-    name: Publish the zip to the scheduled job functions
+    name: Publish the zip to the job functions
     needs: [target, zip, deploy-api]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -124,7 +124,7 @@ jobs:
           if [ -n "$OBJECT_VERSION" ]; then
             VERSION_ARGS=(--s3-object-version "$OBJECT_VERSION")
           fi
-          for JOB in checkpoint daily-root; do
+          for JOB in checkpoint daily-root export; do
             FUNCTION_NAME="waxtrail-${ENVIRONMENT}-${JOB}"
             GET_ERR=$(mktemp)
             if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then

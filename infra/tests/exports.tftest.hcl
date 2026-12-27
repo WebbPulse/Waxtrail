@@ -1,0 +1,192 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+mock_provider "aws" {
+  alias = "parent_dns"
+}
+
+override_data {
+  target          = module.api_lambda.data.aws_lambda_function.api_live
+  override_during = plan
+  values = {
+    version = "$LATEST"
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
+override_module {
+  target          = module.export_lambda
+  override_during = plan
+  outputs = {
+    function_name = "waxtrail-staging-export"
+    function_arn  = "arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-export"
+    role_name     = "waxtrail-staging-export"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.exports
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-exports-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-exports-123456789012"
+  }
+}
+
+variables {
+  environment               = "staging"
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "export_worker_reads_events_and_writes_only_exports" {
+  command = plan
+
+  assert {
+    condition = jsondecode(local.export_runtime_policy).Statement == [
+      {
+        Sid      = "QueryEvents"
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main/index/*"]
+      },
+      {
+        Sid      = "ReadEvents"
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchGetItem"]
+        Resource = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"]
+      },
+      {
+        Sid      = "UnwrapTenantKeks"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = ["arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"]
+        Condition = {
+          StringEquals = { "kms:EncryptionContext:product" = "waxtrail" }
+          Null         = { "kms:EncryptionContext:org_id" = "false" }
+        }
+      },
+      {
+        Sid      = "ReadTenantKeks"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Resource = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"]
+      },
+      {
+        Sid      = "ListExports"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012"]
+      },
+      {
+        Sid      = "ReadAndWriteExports"
+        Effect   = "Allow"
+        Action   = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:PutObject"]
+        Resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012/exports/*"]
+      },
+    ]
+    error_message = "The export worker may read events, open existing KEKs and read and write export objects; nothing else."
+  }
+
+  assert {
+    condition = [
+      for statement in jsondecode(local.api_runtime_policy).Statement :
+      { action = statement.Action, resource = statement.Resource }
+      if startswith(statement.Sid, "Exports")
+      ] == [
+      { action = ["s3:ListBucket"], resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012"] },
+      { action = ["s3:GetObject"], resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012/exports/*"] },
+      { action = ["s3:PutObject"], resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012/exports/*/status.json"] },
+      { action = ["lambda:InvokeFunction"], resource = ["arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-export"] },
+    ]
+    error_message = "The API may read exports, write only their status and start only the export worker."
+  }
+
+  assert {
+    condition = (
+      toset(jsondecode(aws_iam_role_policy.github_actions_export_deploy.policy).Statement[0].Action) == toset(["lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode"])
+      && jsondecode(aws_iam_role_policy.github_actions_export_deploy.policy).Statement[0].Resource == ["arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-export"]
+      && length(jsondecode(aws_iam_role_policy.github_actions_export_deploy.policy).Statement) == 1
+    )
+    error_message = "The deploy role may only read and replace the export function's code."
+  }
+}
+
+run "exports_are_private_and_expire_in_a_day" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.exports.block_public_acls
+      && aws_s3_bucket_public_access_block.exports.block_public_policy
+      && aws_s3_bucket_public_access_block.exports.ignore_public_acls
+      && aws_s3_bucket_public_access_block.exports.restrict_public_buckets
+    )
+    error_message = "The exports bucket blocks every form of public access."
+  }
+
+  assert {
+    condition = (
+      aws_s3_bucket_lifecycle_configuration.exports.rule[0].status == "Enabled"
+      && aws_s3_bucket_lifecycle_configuration.exports.rule[0].expiration[0].days == 1
+    )
+    error_message = "Exports are plaintext, so they expire after a day."
+  }
+}

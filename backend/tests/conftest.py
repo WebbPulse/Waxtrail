@@ -46,6 +46,8 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "TENANT_KMS_KEY_ID",
         "CHECKPOINT_BUCKET",
         "ROOT_SIGNING_KEY_ID",
+        "EXPORT_BUCKET",
+        "EXPORT_FUNCTION_NAME",
     ):
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()

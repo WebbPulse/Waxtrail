@@ -36,14 +36,19 @@ from webbpulse.tenancy.core import Org, new_org_id
 from waxtrail.checkpoint_job import Checkpointer
 from waxtrail.db import TABLE, repository
 from waxtrail.domains.events.proof_router import DailyRoots, daily_roots
+from waxtrail.domains.events.query import EventQuery
 from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints
 from waxtrail.domains.events.verify_router import chain_verifier
+from waxtrail.domains.exports.router import export_dispatcher, export_store, s3_client
+from waxtrail.domains.exports.store import ExportStore
+from waxtrail.export_job import Exporter
 from waxtrail.root_job import RootJob
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 
 from .test_checkpoint_job import BUCKET, s3
+from .test_exports import EXPORT_BUCKET, FixedClock, create_export_bucket
 from .test_root_job import kms, signer
 
 if TYPE_CHECKING:
@@ -82,6 +87,9 @@ FIRST_ROOT_DAY: Final = date(2026, 12, 9)
 
 ORGANIZATION_QUERY: Final = {"organization_id": SHARED_ORGANIZATION_ID}
 """The required query of the event list and verify routes."""
+
+EXPORT_BODY: Final[dict[str, JsonValue]] = {**ORGANIZATION_QUERY, "format": "jsonl"}
+"""An export of the organization both tenants share."""
 
 TENANT_PATH_PARAMS: Final = frozenset({*DEFAULT_ORG_PARAMS, "tenant_id"})
 """Path parameter names that would name a tenant, which no Waxtrail route takes."""
@@ -230,6 +238,21 @@ def waxtrail_app(aws_credentials: None, table: Table, s3: S3Client) -> FastAPI:
     verifier = ChainVerifier(events_repository(), keyring, S3Checkpoints(s3, BUCKET, keyring))
     app.dependency_overrides[chain_verifier] = lambda: verifier
     app.dependency_overrides[daily_roots] = lambda: DailyRoots(s3, BUCKET)
+    create_export_bucket()
+    exports = ExportStore(s3_client(), EXPORT_BUCKET)
+    exporter = Exporter(EventQuery(events_repository(), keyring), exports)
+
+    def run_now(tenant_id: str, export_id: str) -> None:
+        """Run an export in place of the asynchronous worker.
+
+        Args:
+            tenant_id: The tenant.
+            export_id: The export.
+        """
+        exporter.run(tenant_id, export_id, FixedClock())
+
+    app.dependency_overrides[export_store] = lambda: exports
+    app.dependency_overrides[export_dispatcher] = lambda: run_now
     return app
 
 
@@ -358,6 +381,8 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
         )
         assert minted.status_code == 201, minted.text
         key = _json_object(minted.text)
+        exported = tenant.requester.request("POST", "/v1/exports", json=EXPORT_BODY)
+        assert exported.status_code == 202, exported.text
         seeded = SeededTenant(
             event=event,
             event_id=str(result["id"]),
@@ -374,11 +399,13 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
                 "key_id": seeded.key_id,
                 "key_secret": seeded.key_secret,
                 "event_id": seeded.event_id,
+                "export_id": str(_json_object(exported.text)["export_id"]),
                 "event_hash": str(result["hash"]),
                 **{f"event_text_{index}": marker for index, marker in markers.items()},
             },
             bodies={
                 ("POST", "/v1/events"): {"events": [event]},
+                ("POST", "/v1/exports"): EXPORT_BODY,
                 ("POST", "/v1/api-keys"): {"name": "intruder", "scopes": ["events:read"]},
             },
         )

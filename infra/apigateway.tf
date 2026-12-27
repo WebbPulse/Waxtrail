@@ -6,6 +6,8 @@ locals {
     "GET /v1/events",
     "GET /v1/verify",
     "GET /v1/streams/{organization_id}/proof",
+    "POST /v1/exports",
+    "GET /v1/exports/{export_id}",
     "POST /v1/api-keys",
     "GET /v1/api-keys",
     "DELETE /v1/api-keys/{key_id}",
