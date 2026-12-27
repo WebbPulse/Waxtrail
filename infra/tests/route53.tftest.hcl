@@ -131,6 +131,11 @@ run "production_adopts_the_registrar_zone_and_creates_no_staging_zone" {
     condition     = output.staging_zone_id == null
     error_message = "Production must not create a staging child zone."
   }
+
+  assert {
+    condition     = local.default_api_endpoint_disabled == false
+    error_message = "Production must keep its default execute-api endpoint while its smoke checks still call it."
+  }
 }
 
 run "staging_delegates_its_subdomain_once_platform_delivers_the_writer" {
@@ -153,6 +158,11 @@ run "staging_delegates_its_subdomain_once_platform_delivers_the_writer" {
     condition     = module.staging_dns.zone_name == "staging.waxtrail.dev"
     error_message = "Staging must create the staging.waxtrail.dev zone."
   }
+
+  assert {
+    condition     = local.default_api_endpoint_disabled == true
+    error_message = "Staging must turn off its default execute-api endpoint once api.staging.waxtrail.dev serves the API."
+  }
 }
 
 run "staging_creates_no_zone_before_platform_delivers_the_writer" {
@@ -165,6 +175,11 @@ run "staging_creates_no_zone_before_platform_delivers_the_writer" {
   assert {
     condition     = length(aws_route53_zone.apex) == 0 && output.staging_zone_id == null
     error_message = "Without parent_route53_zone_id and route53_write_role_arn, staging must plan no zone at all."
+  }
+
+  assert {
+    condition     = local.default_api_endpoint_disabled == false
+    error_message = "Without a custom domain, staging must keep the default execute-api endpoint, its only hostname."
   }
 }
 
