@@ -3,12 +3,21 @@
  */
 
 import { useInfiniteList, usePolledQuery } from '@webbpulse/api-client/react';
-import { Button, CopyButton, EmptyState, LoadError, SkeletonRows, Spinner } from '@webbpulse/ui';
+import {
+  Button,
+  CopyButton,
+  Dialog,
+  EmptyState,
+  LoadError,
+  SkeletonRows,
+  Spinner,
+} from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { explain, hasStatus } from '../api/errors';
 import type { AuditEvent, EventCount } from '../api/schemas';
+import { usePhoneWidth } from '../phone';
 import { useOrganizationId, useSession } from '../session';
 import type { ChainCheckState } from '../viewer/ChainCheck';
 import { EventDetail } from '../viewer/EventDetail';
@@ -192,6 +201,7 @@ export function EventsPage() {
   const selected = listed ?? linked.data?.event;
   const missing = !listed && (linked.data?.event === null || !readable);
   const stale = hasStatus(error, 400) && events.length > 0;
+  const phone = usePhoneWidth();
   const pane = useRef<HTMLElement>(null);
   const opened = useRef<number | null>(null);
 
@@ -224,12 +234,61 @@ export function EventsPage() {
     setParams(next, { preventScrollReset: true });
   }
 
+  const detail =
+    selectedSeq === null ? null : (
+      <>
+        <div className="wt-detail-actions">
+          {selected ? (
+            <CopyButton
+              key={selected.seq}
+              value={eventLink(selected)}
+              label="Copy link"
+              variant="ghost"
+              size="sm"
+            />
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              open(null);
+            }}
+          >
+            {phone ? (
+              <>
+                <span aria-hidden="true">←</span> Back to events
+              </>
+            ) : (
+              'Close'
+            )}
+          </Button>
+        </div>
+        {selected ? <OpenEvent key={selected.id} event={selected} zone={zone} /> : null}
+        {!selected && !missing && !linked.error ? <Spinner label="Loading the event" /> : null}
+        {missing ? (
+          <EmptyState
+            title={readable ? `Event ${formatNumber(selectedSeq)} not found` : 'Event not found'}
+            message="This organization has no event with that number. Check the link, or switch to another organization."
+          />
+        ) : null}
+        {!selected && !missing && linked.error ? (
+          <LoadError
+            message={explain(linked.error, 'The event could not be loaded.')}
+            retrying={linked.isFetching}
+            onRetry={() => {
+              void linked.refetch();
+            }}
+          />
+        ) : null}
+      </>
+    );
+
   return (
     <div
       className="wt-events-page"
       data-open={selectedSeq !== null}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && selectedSeq !== null) {
+        if (event.key === 'Escape' && selectedSeq !== null && !phone) {
           open(null);
         }
       }}
@@ -244,7 +303,6 @@ export function EventsPage() {
         </header>
         <ChainStatus zone={zone} />
         <EventFilterForm
-          key={`${zone}-${filtersKey}`}
           applied={applied}
           zone={zone}
           onApply={(values) => {
@@ -314,47 +372,25 @@ export function EventsPage() {
           </p>
         ) : null}
       </div>
-      {selectedSeq === null ? null : (
+      {detail === null || phone ? null : (
         <aside ref={pane} tabIndex={-1} className="wt-detail-pane" aria-label="Open event">
-          <div className="wt-detail-actions">
-            {selected ? (
-              <CopyButton
-                key={selected.seq}
-                value={eventLink(selected)}
-                label="Copy link"
-                variant="ghost"
-                size="sm"
-              />
-            ) : null}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                open(null);
-              }}
-            >
-              Close
-            </Button>
-          </div>
-          {selected ? <OpenEvent key={selected.id} event={selected} zone={zone} /> : null}
-          {!selected && !missing && !linked.error ? <Spinner label="Loading the event" /> : null}
-          {missing ? (
-            <EmptyState
-              title={readable ? `Event ${formatNumber(selectedSeq)} not found` : 'Event not found'}
-              message="This organization has no event with that number. Check the link, or switch to another organization."
-            />
-          ) : null}
-          {!selected && !missing && linked.error ? (
-            <LoadError
-              message={explain(linked.error, 'The event could not be loaded.')}
-              retrying={linked.isFetching}
-              onRetry={() => {
-                void linked.refetch();
-              }}
-            />
-          ) : null}
+          {detail}
         </aside>
       )}
+      {phone ? (
+        <Dialog
+          open={detail !== null}
+          onOpenChange={() => {
+            open(null);
+          }}
+          className="wt-sheet wt-event-sheet"
+          title="Open event"
+          hideTitle
+          hideClose
+        >
+          {detail}
+        </Dialog>
+      ) : null}
     </div>
   );
 }
