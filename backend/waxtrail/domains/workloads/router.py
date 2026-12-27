@@ -61,11 +61,11 @@ MAX_IDENTITIES: Final = 100
 RATE_LIMIT_NAMESPACE: Final = "workload-token"
 """The rate limiter namespace for exchanges, counted per calling address."""
 
-NOT_REGISTERED: Final = "The caller is not the workload this identity trusts."
-"""The 403 detail, the same whether the identity is unknown, removed or trusts someone else."""
+REFUSED: Final = "The proof is not valid for this identity."
+"""The 401 detail of every refused exchange, the same for a bad proof as for an unknown identity.
 
-BAD_PROOF: Final = "The proof is malformed, expired or not genuine."
-"""The 401 detail. The log says which, so a caller probing for a weakness is not told."""
+The log says whether the proof was bad or the identity unknown, removed or trusting someone else.
+"""
 
 NO_SUCH_IDENTITY: Final = "There is no such workload identity."
 """The 404 detail, the same for another tenant's identity as for none."""
@@ -326,8 +326,9 @@ def _exchange(
     "/auth/token",
     dependencies=[Depends(limited_caller)],
     responses={
-        status.HTTP_401_UNAUTHORIZED: {"description": "The proof is malformed, expired or not genuine."},
-        status.HTTP_403_FORBIDDEN: {"description": "The caller is not the workload the identity trusts."},
+        status.HTTP_401_UNAUTHORIZED: {
+            "description": "The proof is bad, or no such identity trusts the caller. Which one is not said."
+        },
         status.HTTP_429_TOO_MANY_REQUESTS: {"description": "Too many exchanges from this address."},
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "The proof could not be checked. Retry it."},
     },
@@ -352,17 +353,17 @@ async def exchange_token(
         The token, with the identity's scopes.
 
     Raises:
-        HTTPException: 401 for a bad proof, 403 when the identity does not trust the caller,
-            and 503 when the proof could not be checked.
+        HTTPException: 401 when the proof is bad or no such identity trusts the caller, and 503
+            when the proof could not be checked.
     """
     try:
         token = await run_in_threadpool(_exchange, body, workloads, aws, oidc)
     except WorkloadIdentityRejected as error:
         _LOG.warning("Refused a workload proof.", extra={"identity_id": body.identity_id, "reason": error.reason})
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=BAD_PROOF) from None
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=REFUSED) from None
     except NotRegisteredError:
         _LOG.warning("Refused an unregistered workload.", extra={"identity_id": body.identity_id})
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_REGISTERED) from None
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=REFUSED) from None
     except WorkloadIdentityUnavailable:
         _LOG.exception("Could not check a workload proof.", extra={"identity_id": body.identity_id})
         raise HTTPException(

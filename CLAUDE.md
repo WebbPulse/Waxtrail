@@ -84,7 +84,8 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `org:manage`: AWS roles and OIDC subjects the tenant trusts) and
   `POST /v1/auth/token` (public, rate limited per address: trades a signed STS
   request or an OIDC token for a 15-minute `wxt_` bearer token with the
-  identity's scopes; AWS proofs must be signed for `WORKLOAD_AUDIENCE`). API Gateway uses explicit route keys
+  identity's scopes; AWS proofs must be signed for `WORKLOAD_AUDIENCE`; every refusal
+  is the same 401, whether the proof is bad or the identity unknown). API Gateway uses explicit route keys
   (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
   `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
