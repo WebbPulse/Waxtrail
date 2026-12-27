@@ -97,8 +97,6 @@ module "daily_root_lambda" {
     ROOT_SIGNING_KEY_ID   = aws_kms_key.root_signing.arn
   }
 
-  reserved_concurrent_executions = 1
-
   log_retention_days    = 7
   log_format            = "JSON"
   application_log_level = "INFO"
