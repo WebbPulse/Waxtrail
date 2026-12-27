@@ -138,9 +138,9 @@ function watchListEnd(): () => void {
   };
 }
 
-/** Every element the page paints as passed. */
+/** Every element the page paints as passed, wax seals included. */
 function passedMarks(): NodeListOf<Element> {
-  return document.querySelectorAll("[data-result='passed']");
+  return document.querySelectorAll("[data-result='passed'], [data-seal='pressed']");
 }
 
 afterEach(() => {
@@ -328,6 +328,7 @@ describe('checking one event', () => {
     });
     const panel = await openNewest();
     expect(within(panel).getByText('Not checked yet.')).toBeTruthy();
+    expect(panel.querySelector("[data-seal='sketched']")).toBeTruthy();
     fireEvent.click(within(panel).getByRole('button', { name: 'Check this event' }));
     await waitFor(() => {
       expect(panel.querySelector("[data-result='checking']")).toBeTruthy();
@@ -337,6 +338,7 @@ describe('checking one event', () => {
       answer();
     });
     await within(panel).findByText('Hash check passed');
+    expect(panel.querySelector("[data-seal='pressed']")).toBeTruthy();
     expect(
       within(panel).getByText(
         "Your browser recomputed this event's hash from the record shown here, and it matches. The Waxtrail server confirmed its link to event 8.",
@@ -352,6 +354,7 @@ describe('checking one event', () => {
       within(panel).getByText(/Your browser recomputed this event's hash.*does not match/),
     ).toBeTruthy();
     expect(within(panel).getByText(/compare it with your own logs/)).toBeTruthy();
+    expect(panel.querySelector("[data-seal='cracked']")).toBeTruthy();
     expect(passedMarks()).toHaveLength(0);
   });
 

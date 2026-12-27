@@ -5,6 +5,7 @@
  */
 
 import { Badge } from '@webbpulse/ui';
+import type { ReactNode } from 'react';
 
 import type { AuditEvent, Outcome } from '../api/schemas';
 import {
@@ -15,6 +16,8 @@ import {
   formatZone,
   type TimeZoneChoice,
 } from './format';
+import { Mark } from './Mark';
+import { SpineSeal } from './Seal';
 
 /** Props of {@link EventList}. */
 export interface EventListProps {
@@ -69,21 +72,22 @@ export interface OutcomeBadgeProps {
  * @param props - The outcome.
  * @returns The badge, or nothing for a success.
  */
-export function OutcomeBadge({ outcome }: OutcomeBadgeProps) {
+export function OutcomeBadge({ outcome }: OutcomeBadgeProps): ReactNode {
   if (outcome === 'succeeded') {
     return null;
   }
-  return outcome === 'denied' ? (
-    <Badge variant="warning">Denied</Badge>
-  ) : (
-    <Badge variant="destructive">Failed</Badge>
+  return (
+    <span className="wt-outcome" data-outcome={outcome}>
+      <Mark result={outcome === 'denied' ? 'event-denied' : 'event-failed'} />
+      {outcome === 'denied' ? 'Denied' : 'Failed'}
+    </span>
   );
 }
 
 /**
- * Draws the events grouped by day. The line beside them is solid between
- * events that are neighbours in the chain and dashed where filters hide the
- * events in between.
+ * Draws the events grouped by day, each with a seal on the line beside them.
+ * The line is solid between events that are neighbours in the chain and dashed
+ * where filters hide the events in between.
  *
  * @param props - The events, the open one and the open handler.
  * @returns The list.
@@ -103,12 +107,7 @@ export function EventList({ events, selectedSeq, onSelect, zone }: EventListProp
               const older = nextOlder.get(event.seq);
               const link = older === undefined ? 'end' : older === event.seq - 1 ? 'joined' : 'gap';
               return (
-                <li
-                  key={event.id}
-                  data-seq={event.seq}
-                  data-link={link}
-                  data-outcome={event.outcome}
-                >
+                <li key={event.id} data-seq={event.seq} data-link={link}>
                   <button
                     type="button"
                     className="wt-event"
@@ -117,6 +116,9 @@ export function EventList({ events, selectedSeq, onSelect, zone }: EventListProp
                       onSelect(event);
                     }}
                   >
+                    <span className="wt-event-seal">
+                      <SpineSeal />
+                    </span>
                     <span className="wt-event-seq">{formatNumber(event.seq)}</span>
                     <span className="wt-event-main">
                       <span className="wt-event-action">{event.action}</span>

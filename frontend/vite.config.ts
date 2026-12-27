@@ -8,6 +8,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig(({ command, mode }) => ({
   plugins: [react()],
   define: { __SAMPLE_DATA__: JSON.stringify(command === 'serve' && mode === 'fixtures') },
+  build: { assetsInlineLimit: 0 },
   test: {
     projects: [
       {

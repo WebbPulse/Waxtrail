@@ -1,0 +1,40 @@
+name: Deploy Frontend
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, staging]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  console:
+    name: Build and publish the console
+    uses: WebbPulse/.github/.github/workflows/spa-deploy.yml@v3
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    with:
+      node-version: "22"
+      working-directory: frontend
+      package-manager: pnpm
+      cache-dependency-path: frontend/pnpm-lock.yaml
+      build-command: pnpm run build
+      bucket-variable: CONSOLE_S3_BUCKET
+      distribution-variable: CONSOLE_CLOUDFRONT_DISTRIBUTION_ID
+      backend-workflows: Deploy Backend
+      invalidate-cloudfront: false
+      aws-region: us-west-2
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      codeartifact-namespace: "@webbpulse"
+      concurrency-group: console-deploy-${{ github.ref_name }}

@@ -4,6 +4,9 @@
  * can turn that on: `__SAMPLE_DATA__` is fixed to false when Vite builds.
  */
 
+import '@fontsource-variable/instrument-sans';
+import '@fontsource-variable/jetbrains-mono';
+import '@fontsource/libre-caslon-text/400.css';
 import '@webbpulse/ui/styles.css';
 import './theme.css';
 import './styles.css';

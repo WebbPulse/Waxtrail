@@ -28,6 +28,25 @@ mock_provider "aws" {
   alias = "parent_dns"
 }
 
+mock_provider "aws" {
+  alias           = "use1"
+  override_during = plan
+
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+      domain_validation_options = [
+        {
+          domain_name           = "app.waxtrail.dev"
+          resource_record_name  = "_validation.app.waxtrail.dev."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_validation.acm-validations.aws."
+        },
+      ]
+    }
+  }
+}
+
 override_data {
   target          = module.api_lambda.data.aws_lambda_function.api_live
   override_during = plan
@@ -124,10 +143,11 @@ run "every_alarm_notifies_someone" {
       for alarm in [
         aws_cloudwatch_metric_alarm.checkpoint_failures,
         aws_cloudwatch_metric_alarm.daily_root_failures,
+        aws_cloudwatch_metric_alarm.export_failures,
         aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
       ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
     ])
-    error_message = "Checkpoint, daily root and unrecorded revocation alarms must publish to the alarm topic."
+    error_message = "Checkpoint, daily root, export and unrecorded revocation alarms must publish to the alarm topic."
   }
 
   assert {
