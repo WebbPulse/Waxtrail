@@ -248,7 +248,7 @@ function ExportProgress({ started, zone, onDismiss }: ExportProgressProps) {
   );
   const { label } = FORMATS[format];
   const scope = describeFilters(filters, (instant) => formatInstant(instant, zone))
-    .map((filter) => `${filter.label} ${filter.value}`)
+    .map((filter) => `${filter.label}: ${filter.value}`)
     .join(', ');
   const failure =
     data?.status === 'failed'
