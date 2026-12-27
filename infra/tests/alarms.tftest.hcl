@@ -1,0 +1,145 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "us-west-2"
+    }
+  }
+
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_iam_policy_document" {
+    defaults = {
+      json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+    }
+  }
+}
+
+mock_provider "aws" {
+  alias = "parent_dns"
+}
+
+override_data {
+  target          = module.api_lambda.data.aws_lambda_function.api_live
+  override_during = plan
+  values = {
+    version = "$LATEST"
+  }
+}
+
+override_module {
+  target          = module.dynamodb
+  override_during = plan
+  outputs = {
+    table_arns = {
+      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+    }
+    table_names = {
+      main        = "waxtrail-staging-main"
+      api-keys    = "waxtrail-staging-api-keys"
+      rate-limits = "waxtrail-staging-rate-limits"
+    }
+  }
+}
+
+override_module {
+  target          = module.tenant_foundation
+  override_during = plan
+  outputs = {
+    pooled_key_arn      = "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    key_store_table_arn = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-tenant-keys"
+  }
+}
+
+override_module {
+  target          = module.daily_root_lambda
+  override_during = plan
+  outputs = {
+    function_name = "waxtrail-staging-daily-root"
+    function_arn  = "arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-daily-root"
+    role_name     = "waxtrail-staging-daily-root"
+  }
+}
+
+override_resource {
+  target          = aws_kms_key.root_signing
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:us-west-2:123456789012:key/11111111-1111-1111-1111-111111111111"
+    key_id = "11111111-1111-1111-1111-111111111111"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.checkpoints
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-checkpoints-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+override_resource {
+  target          = aws_route53_zone.apex
+  override_during = plan
+  values = {
+    zone_id      = "Z09119392KWZHXQM8H1D2"
+    name_servers = ["ns-1.awsdns-00.com"]
+  }
+}
+
+override_resource {
+  target          = module.alarms.aws_sns_topic.alarms
+  override_during = plan
+  values = {
+    arn = "arn:aws:sns:us-west-2:123456789012:waxtrail-alarms"
+  }
+}
+
+variables {
+  aws_account_id            = "123456789012"
+  checkpoint_retention_days = 1
+}
+
+run "every_alarm_notifies_someone" {
+  command = plan
+
+  variables {
+    environment = "production"
+  }
+
+  assert {
+    condition = alltrue([
+      for alarm in [
+        aws_cloudwatch_metric_alarm.checkpoint_failures,
+        aws_cloudwatch_metric_alarm.daily_root_failures,
+        aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
+      ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
+    ])
+    error_message = "Checkpoint, daily root and unrecorded revocation alarms must publish to the alarm topic."
+  }
+
+  assert {
+    condition = alltrue([
+      for name in fileset(path.module, "*.tf") :
+      length(regexall("resource \"aws_cloudwatch_metric_alarm\"", file("${path.module}/${name}"))) == length(regexall("(?m)^  alarm_actions\\s*=", file("${path.module}/${name}")))
+    ])
+    error_message = "Every alarm in infra must set alarm_actions, or it changes state and nobody is told."
+  }
+
+  assert {
+    condition     = local.request_log_retention_days == 30
+    error_message = "Production must keep API logs for 30 days: a revocation whose audit event failed is named only there."
+  }
+}
