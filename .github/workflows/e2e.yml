@@ -56,7 +56,7 @@ jobs:
       page-budget-opt-out-reason: "API-only service: the suite loads no pages."
       working-directory: backend
       install-command: uv sync --locked --group e2e
-      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts=' || '-o addopts= -n auto --dist loadgroup' }}
+      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts=' || '-o addopts= -n 2 --dist loadgroup' }}
       codeartifact-domain: webbpulse
       read-only-environments: "production,staging"
       terraform-workspaces: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'Waxtrail' || 'Waxtrail-staging' }}
