@@ -10,6 +10,7 @@ import { formatInstant, formatNumber, type TimeZoneChoice } from './format';
 import { GENESIS_HASH } from './hash';
 import { HashValue } from './HashValue';
 import { Mark, type CheckResult } from './Mark';
+import { Seal, type SealState } from './Seal';
 
 /** Where the check stands. */
 export type ChainCheckState =
@@ -85,6 +86,13 @@ function judge(event: AuditEvent, recomputed: string, verification: Verification
   };
 }
 
+/** The seal each result shows. Only a passed check presses it in wax. */
+const SEALS: Record<CheckResult, SealState> = {
+  passed: 'pressed',
+  failed: 'cracked',
+  unchecked: 'sketched',
+};
+
 const TITLES: Record<CheckResult, string> = {
   passed: 'Hash check passed',
   failed: 'Hash check failed',
@@ -149,8 +157,9 @@ function Outcome({ result, why, recomputed, verification, zone }: OutcomeProps) 
 }
 
 /**
- * Shows the two hashes that hold an event in place, a button that checks them,
- * and what the check found. Nothing reads as passed until it has run.
+ * Shows the event's seal, a button that checks it, what the check found and the
+ * two hashes that hold the event in place. The seal is only a sketch until a
+ * check has passed, so nothing reads as passed before then.
  *
  * @param props - The event and the state of its check.
  * @returns The section's content.
@@ -163,6 +172,40 @@ export function ChainCheck({ event, state, onCheck, zone }: ChainCheckProps) {
       className="wt-chain"
       data-result={finding?.result ?? (state.status === 'failed' ? 'unchecked' : state.status)}
     >
+      <div className="wt-impression">
+        <Seal hash={event.hash} size={136} state={SEALS[finding?.result ?? 'unchecked']} />
+        <div className="wt-impression-text">
+          {state.status === 'idle' ? <p className="wt-chain-why">Not checked yet.</p> : null}
+          {state.status === 'failed' ? (
+            <>
+              <p className="wt-chain-verdict">
+                <Mark result="unchecked" />
+                {TITLES.unchecked}
+              </p>
+              <LoadError message={state.message} onRetry={onCheck} />
+            </>
+          ) : null}
+          {finding && state.status === 'done' ? (
+            <Outcome
+              {...finding}
+              recomputed={state.recomputed}
+              verification={state.verification}
+              zone={zone}
+            />
+          ) : null}
+          {state.status === 'idle' || state.status === 'checking' ? (
+            <Button
+              className="wt-check"
+              variant="outline"
+              size="sm"
+              loading={state.status === 'checking'}
+              onClick={onCheck}
+            >
+              Check this event
+            </Button>
+          ) : null}
+        </div>
+      </div>
       <dl className="wt-links">
         <div>
           <dt>Hash</dt>
@@ -181,35 +224,6 @@ export function ChainCheck({ event, state, onCheck, zone }: ChainCheckProps) {
           </dd>
         </div>
       </dl>
-      {state.status === 'idle' ? <p className="wt-chain-why">Not checked yet.</p> : null}
-      {state.status === 'failed' ? (
-        <>
-          <p className="wt-chain-verdict">
-            <Mark result="unchecked" />
-            {TITLES.unchecked}
-          </p>
-          <LoadError message={state.message} onRetry={onCheck} />
-        </>
-      ) : null}
-      {finding && state.status === 'done' ? (
-        <Outcome
-          {...finding}
-          recomputed={state.recomputed}
-          verification={state.verification}
-          zone={zone}
-        />
-      ) : null}
-      {state.status === 'idle' || state.status === 'checking' ? (
-        <Button
-          className="wt-check"
-          variant="outline"
-          size="sm"
-          loading={state.status === 'checking'}
-          onClick={onCheck}
-        >
-          Check this event
-        </Button>
-      ) : null}
     </div>
   );
 }

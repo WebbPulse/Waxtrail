@@ -13,6 +13,7 @@ import { useSession } from '../session';
 import { FAILED_NEXT_STEP } from '../viewer/ChainCheck';
 import { formatInstant, formatNumber, type TimeZoneChoice } from '../viewer/format';
 import { Mark } from '../viewer/Mark';
+import { Seal } from '../viewer/Seal';
 
 /** What walking the whole chain found. */
 interface Walk {
@@ -33,7 +34,13 @@ type FullCheck =
   | { status: 'idle' }
   | { status: 'running'; checked: number; total: number }
   | { status: 'unchecked'; message: string }
-  | { status: 'passed' | 'failed'; message: string };
+  | { status: 'passed'; message: string }
+  | {
+      status: 'failed';
+      message: string;
+      /** The hash found where the chain broke, when the server named one. */
+      brokenHash?: string;
+    };
 
 /**
  * Judges a finished walk. It passes only when the server recomputed every
@@ -48,6 +55,7 @@ function judge({ ok, toSeq, checked, checkpoint, broken }: Walk, zone: TimeZoneC
     return {
       status: 'failed',
       message: `Hash check failed at event ${formatNumber(broken.seq)}: ${broken.reason}. ${FAILED_NEXT_STEP}`,
+      ...(broken.actual_hash ? { brokenHash: broken.actual_hash } : {}),
     };
   }
   if (!ok || checked !== toSeq) {
@@ -157,19 +165,24 @@ export function ChainStatus({ zone }: ChainStatusProps) {
 
   const total = head.data.head.seq;
   return (
-    <div className="wt-status">
+    <div className="wt-status" data-result={check.status}>
       <p className="wt-total">
         <strong>{formatNumber(total)}</strong> {total === 1 ? 'event' : 'events'} recorded
       </p>
-      <p className="wt-verdict" role="status" data-result={check.status}>
+      <p className="wt-verdict" role="status">
         {check.status === 'running'
           ? `Checked ${formatNumber(check.checked)} of ${formatNumber(check.total)}`
           : null}
         {check.status === 'idle' && total > 0 ? 'Chain not checked yet' : null}
         {'message' in check ? (
           <>
+            {check.status === 'failed' && check.brokenHash ? (
+              <span className="wt-seal-well">
+                <Seal hash={check.brokenHash} size={56} state="cracked" />
+              </span>
+            ) : null}
             <Mark result={check.status} />
-            {check.message}
+            <span>{check.message}</span>
           </>
         ) : null}
       </p>
