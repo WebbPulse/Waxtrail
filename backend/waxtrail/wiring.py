@@ -81,6 +81,17 @@ def _api_keys_routers() -> Sequence[APIRouter]:
     return [build_router()]
 
 
+def _workloads_routers() -> Sequence[APIRouter]:
+    """Import and return the workloads domain's routers.
+
+    Returns:
+        The workloads domain's routers.
+    """
+    from waxtrail.domains.workloads.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -109,7 +120,7 @@ DOMAINS: Final = composition.DomainRegistry(
             title="Waxtrail exports",
             load_routers=_exports_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
-            repositories=("api-keys", "rate-limits", "tenant-keys"),
+            repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
         ),
         composition.Domain(
             name="api_keys",
@@ -117,6 +128,13 @@ DOMAINS: Final = composition.DomainRegistry(
             load_routers=_api_keys_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
             repositories=("main", "api-keys", "tenant-keys"),
+        ),
+        composition.Domain(
+            name="workloads",
+            title="Waxtrail workload identities",
+            load_routers=_workloads_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
         ),
     ]
 )

@@ -222,6 +222,7 @@ def test_tenants_read_nothing_of_each_other(probe_tenants: tuple[ProbeTenant, ..
         IsolationCase(method="GET", path="/v1/verify", seed=owned, query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/api-keys", seed=owned),
         IsolationCase(method="GET", path="/v1/me", seed=owned),
+        IsolationCase(method="GET", path="/v1/workload-identities", seed=owned),
     )
     tenants = [
         Tenant(org=tenant.org, owner_user_id=f"service:{tenant.org.org_id}", requester=tenant.client)

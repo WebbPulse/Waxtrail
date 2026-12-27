@@ -27,6 +27,10 @@ class Settings(BaseServiceSettings):
         export_function_name: The function that produces an export's file.
         export_rate_limit: How many exports one tenant may start per window.
         export_rate_window_seconds: The length of the export rate limit window.
+        workload_audience: The URL an AWS workload signs its proof for, so a proof meant for
+            another service or environment is refused. None refuses every AWS proof.
+        token_rate_limit: How many token exchanges one address may attempt per window.
+        token_rate_window_seconds: The length of the token exchange rate limit window.
         export_url_seconds: How long an export's download URL works for.
     """
 
@@ -41,6 +45,9 @@ class Settings(BaseServiceSettings):
     export_function_name: str | None = None
     export_rate_limit: int = Field(default=20, ge=1)
     export_rate_window_seconds: int = Field(default=3600, ge=1)
+    workload_audience: str | None = None
+    token_rate_limit: int = Field(default=60, ge=1)
+    token_rate_window_seconds: int = Field(default=60, ge=1)
     export_url_seconds: int = Field(default=900, ge=1, le=3600)
 
 

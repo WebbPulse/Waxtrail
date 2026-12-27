@@ -197,6 +197,44 @@ describe('sign-in', () => {
     expect(screen.queryByRole('heading', { name: 'Events' })).toBeNull();
   });
 
+  it('sends only the new key after another one signs in, and outlives a late refusal of the old one', async () => {
+    const nextKey = 'wax_next_test_key';
+    let refuse = (_: Response): void => undefined;
+    const late = new Promise<Response>((resolve) => {
+      refuse = resolve;
+    });
+    let identityReads = 0;
+    const fetch = openConsole({
+      api: { total: 0 },
+      wrap: (sample) => (input, init) => {
+        const request = new Request(input, init);
+        if (request.headers.get('authorization') === `Bearer ${nextKey}`) {
+          return sample(request.url, { headers: { authorization: `Bearer ${API_KEY}` } });
+        }
+        identityReads += 1;
+        return identityReads === 1 ? sample(input, init) : late;
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+    openKeyMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }));
+    const sentBefore = fetch.mock.calls.length;
+
+    type(/API key/, nextKey);
+    click('Open');
+    await screen.findByRole('heading', { name: 'No events yet' });
+    await act(async () => {
+      refuse(Response.json({ detail: 'Refused.' }, { status: 401 }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.getByRole('heading', { name: 'No events yet' })).toBeTruthy();
+    const keys = fetch.mock.calls
+      .slice(sentBefore)
+      .map(([input, init]) => new Request(input, init).headers.get('authorization'));
+    expect(new Set(keys)).toEqual(new Set([`Bearer ${nextKey}`]));
+  });
+
   it('keeps the key out of addresses, storage, logs, the page and error text', async () => {
     const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
       vi.spyOn(console, level),
