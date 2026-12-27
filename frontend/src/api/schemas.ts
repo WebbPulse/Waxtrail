@@ -162,3 +162,13 @@ export const EventExportSchema = z.object({
 
 /** One export, with a short-lived HTTPS link to its file once it is complete. */
 export type EventExport = z.infer<typeof EventExportSchema>;
+
+/** The actions and target types an organization's events have used. */
+export const FacetsSchema = z.object({
+  actions: z.array(z.string()),
+  target_types: z.array(z.string()),
+  truncated: z.boolean(),
+});
+
+/** The actions and target types an organization's events have used. */
+export type Facets = z.infer<typeof FacetsSchema>;

@@ -2,9 +2,12 @@
  * The form that narrows the event list.
  */
 
+import { usePolledQuery } from '@webbpulse/api-client/react';
 import { Button, Field, Input } from '@webbpulse/ui';
 import { useState, type FormEvent } from 'react';
 
+import type { Facets } from '../api/schemas';
+import { useOrganizationId, useSession } from '../session';
 import { formatZone, type TimeZoneChoice } from '../viewer/format';
 import {
   FILTER_LABELS,
@@ -15,6 +18,10 @@ import {
   type FilterParam,
   type FilterValues,
 } from './filters';
+import { KnownValuePicker } from './KnownValuePicker';
+
+/** How often the known values are read again while the filters are open. */
+const FACETS_REREAD_MS = 300_000;
 
 /** Props of {@link EventFilterForm}. */
 export interface EventFilterFormProps {
@@ -26,11 +33,17 @@ export interface EventFilterFormProps {
   zone: TimeZoneChoice;
 }
 
+/** The filters picked from known values, and where the API lists those. */
+const KNOWN_VALUES: Partial<Record<FilterParam, 'actions' | 'target_types'>> = {
+  action: 'actions',
+  target_type: 'target_types',
+};
+
 /** Each field's placeholder and input type. */
 const FIELDS: Record<FilterParam, { placeholder?: string; type?: string }> = {
   actor: { placeholder: 'user_…' },
-  action: { placeholder: 'issue.created' },
-  target_type: { placeholder: 'issue' },
+  action: { placeholder: 'Any action' },
+  target_type: { placeholder: 'Any type' },
   target_id: { placeholder: 'iss_…' },
   from: { type: 'datetime-local' },
   to: { type: 'datetime-local' },
@@ -71,8 +84,16 @@ export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps
     to: toTyped(applied.to, zone),
   });
   const [submitted, setSubmitted] = useState(false);
+  const { api, id } = useSession();
+  const organizationId = useOrganizationId();
   const problem = submitted ? filterProblem(values) : null;
   const active = FILTER_PARAMS.filter((name) => applied[name] !== '').length;
+  const [open, setOpen] = useState(active > 0);
+  const facets = usePolledQuery<Facets>(({ signal }) => api.readFacets(organizationId, signal), {
+    queryKey: ['facets', id, organizationId],
+    enabled: open,
+    intervalMs: FACETS_REREAD_MS,
+  });
 
   /**
    * Applies the filters when they make sense together.
@@ -92,11 +113,14 @@ export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps
   }
 
   return (
-    <details className="wt-filters" open={active > 0 || undefined}>
-      <summary>
-        Filters
-        {active > 0 ? <span className="wt-filter-count">{active} on</span> : null}
-      </summary>
+    <details
+      className="wt-filters"
+      open={open}
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+      }}
+    >
+      <summary>{active > 0 ? `Filters (${String(active)})` : 'Filters'}</summary>
       <form onSubmit={submit}>
         {FILTER_PARAMS.map((name) => (
           <Field
@@ -109,21 +133,37 @@ export function EventFilterForm({ applied, onApply, zone }: EventFilterFormProps
             }
             error={problem?.field === name ? problem.message : undefined}
           >
-            {(control) => (
-              <Input
-                {...control}
-                size="sm"
-                name={name}
-                type={FIELDS[name].type ?? 'text'}
-                placeholder={FIELDS[name].placeholder}
-                autoComplete="off"
-                spellCheck={false}
-                value={values[name]}
-                onChange={(event) => {
-                  setValues({ ...values, [name]: event.target.value });
-                }}
-              />
-            )}
+            {(control) => {
+              const listed = KNOWN_VALUES[name];
+              return listed ? (
+                <KnownValuePicker
+                  control={control}
+                  label={FILTER_LABELS[name]}
+                  placeholder={FIELDS[name].placeholder}
+                  known={facets.data?.[listed]}
+                  truncated={facets.data?.truncated ?? false}
+                  failed={facets.error !== null}
+                  value={values[name]}
+                  onChange={(value) => {
+                    setValues({ ...values, [name]: value });
+                  }}
+                />
+              ) : (
+                <Input
+                  {...control}
+                  size="sm"
+                  name={name}
+                  type={FIELDS[name].type ?? 'text'}
+                  placeholder={FIELDS[name].placeholder}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={values[name]}
+                  onChange={(event) => {
+                    setValues({ ...values, [name]: event.target.value });
+                  }}
+                />
+              );
+            }}
           </Field>
         ))}
         <div className="wt-filter-actions">

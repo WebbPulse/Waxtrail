@@ -509,6 +509,21 @@ export function createSampleFetch({
     });
   }
 
+  /**
+   * Answers the actions and target types a chain has used.
+   *
+   * @param chain - The organization's events.
+   * @returns Both lists, each in order.
+   */
+  function facets(chain: readonly AuditEvent[]): Response {
+    const targetTypes = chain.flatMap(({ target }) => (target ? [target.type] : []));
+    return json({
+      actions: [...new Set(chain.map(({ action }) => action))].sort(),
+      target_types: [...new Set(targetTypes)].sort(),
+      truncated: false,
+    });
+  }
+
   return async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -525,6 +540,9 @@ export function createSampleFetch({
     const [, seq] = /^\/v1\/events\/(\d+)$/.exec(url.pathname) ?? [];
     if (seq !== undefined) {
       return read(await chain, Number(seq));
+    }
+    if (url.pathname === '/v1/facets') {
+      return facets(await chain);
     }
     if (url.pathname === '/v1/verify') {
       return verify(await chain, url.searchParams);

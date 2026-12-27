@@ -120,6 +120,29 @@ function onList(answer: (query: URLSearchParams) => Response | null) {
 }
 
 /**
+ * Builds a wrapper that answers the known filter values itself.
+ *
+ * @param answer - Returns the answer.
+ * @returns The wrapper.
+ */
+function onFacets(answer: () => Response) {
+  return (sample: Fetch): Fetch =>
+    async (input, init) =>
+      new URL(new Request(input, init).url).pathname === '/v1/facets'
+        ? answer()
+        : sample(input, init);
+}
+
+/**
+ * Opens a filter's picker.
+ *
+ * @param label - The field's label.
+ */
+function openPicker(label: RegExp): void {
+  fireEvent.click(screen.getByLabelText(label));
+}
+
+/**
  * Builds a wrapper that answers some verify requests itself.
  *
  * @param answer - Returns the answer, or null to let the sample API answer.
@@ -402,12 +425,67 @@ describe('events', () => {
   it('filters by action and marks the gaps in the chain', async () => {
     const fetch = openConsole({ api: { total: 20 } });
     fireEvent.click(await screen.findByText('Filters'));
-    type(/^Action/, 'issue.created');
+    openPicker(/^Action/);
+    fireEvent.click(await screen.findByRole('option', { name: 'issue.created' }));
     click('Apply filters');
     await screen.findByText(/matching events?\.$/);
+    expect(screen.getByText('Filters (1)')).toBeTruthy();
     const urls = fetch.mock.calls.map(([input, init]) => new Request(input, init).url);
     expect(urls.some((url) => url.includes('action=issue.created'))).toBe(true);
     expect(screen.getAllByRole('listitem')[0]?.dataset['link']).toBe('gap');
+  });
+
+  it('says when known values are left out, and still takes one typed exactly', async () => {
+    const fetch = openConsole({
+      api: { total: 20 },
+      wrap: onFacets(() =>
+        Response.json({ actions: ['issue.created'], target_types: [], truncated: true }),
+      ),
+    });
+    fireEvent.click(await screen.findByText('Filters'));
+    openPicker(/^Action/);
+    expect(
+      await screen.findByText('Some values are not listed. Type an exact value to use it.'),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Action' }), {
+      target: { value: ' release.deployed ' },
+    });
+    fireEvent.click(screen.getByRole('option', { name: 'Use “release.deployed”' }));
+    click('Apply filters');
+    await screen.findByText(/matching events?\.$/);
+    expect(listQueries(fetch).at(-1)?.['action']).toBe('release.deployed');
+  });
+
+  it('still filters when the known values cannot be read', async () => {
+    const fetch = openConsole({
+      api: { total: 20 },
+      wrap: onFacets(() => Response.json({ detail: 'Not found.' }, { status: 404 })),
+    });
+    fireEvent.click(await screen.findByText('Filters'));
+    openPicker(/^Target type/);
+    expect(
+      await screen.findByText('The known values could not be loaded. Type an exact value.'),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Target type' }), {
+      target: { value: 'issue' },
+    });
+    fireEvent.click(screen.getByRole('option', { name: 'Use “issue”' }));
+    click('Apply filters');
+    await screen.findByText(/matching events?\.$/);
+    expect(listQueries(fetch).at(-1)?.['target_type']).toBe('issue');
+  });
+
+  it('clears a filter when its value is picked again', async () => {
+    const fetch = openConsole({
+      api: { total: 20 },
+      path: `/organizations/${SAMPLE_ORGANIZATION}/events?action=issue.created`,
+    });
+    await screen.findByText('Filters (1)');
+    openPicker(/^Action/);
+    fireEvent.click(await screen.findByRole('option', { name: 'issue.created' }));
+    click('Apply filters');
+    await screen.findByText('Filters');
+    expect(listQueries(fetch).at(-1)).not.toHaveProperty('action');
   });
 
   it('names the time zone the range is read in', async () => {
