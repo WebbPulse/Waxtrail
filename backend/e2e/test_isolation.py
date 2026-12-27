@@ -7,10 +7,12 @@ stored as a SecureString JSON object `{"tenant_id": ..., "api_key": ...}` under
 organization `isolation-e2e`. `scripts/provision_isolation_tenants.py` creates them. On staging
 a missing tenant fails the suite; production has no test tenants and skips it.
 
-The probes only read, because the stages run read-only and Waxtrail's events can never be
-deleted: each tenant lists, verifies and lists keys with the other tenant's organization and
-must get back none of the other's event ids, hashes or key ids. The write routes are probed
-against the same code by the unit suite's `tests/test_isolation.py`.
+The probes only read, because Waxtrail's events can never be deleted. The one write is a tenant's
+own seed event, sent only while its facets do not hold it yet, so that each tenant has an action
+and a target type the other must never see. Each tenant lists, verifies and lists keys with the
+other tenant's organization and must get back none of the other's event ids, hashes, key ids or
+own values. The write routes are probed against the same code by the unit suite's
+`tests/test_isolation.py`.
 """
 
 from __future__ import annotations
@@ -25,7 +27,14 @@ import pytest
 from webbpulse.e2e.isolation import IsolationCase, SeededResource, Tenant, assert_isolated, run_isolation
 from webbpulse.tenancy.core import Org, parse_org_id
 
-from e2e.isolation_tenants import ORGANIZATION_ID, SHARED_ACTION, TENANT_PARAMETERS
+from e2e.isolation_tenants import (
+    ORGANIZATION_ID,
+    SHARED_ACTION,
+    TENANT_PARAMETERS,
+    own_action,
+    own_target_type,
+    record_own_values_once,
+)
 from e2e.tenant_credentials import read_credential, ssm_prefix
 
 if TYPE_CHECKING:
@@ -115,6 +124,9 @@ def tenant_markers(tenant: ProbeTenant) -> tuple[str, ...]:
         for value in values
         if isinstance(value, str) and value != SHARED_ACTION
     ]
+    missing = {own_action(tenant.org.org_id), own_target_type(tenant.org.org_id)}.difference(recorded)
+    if missing:
+        pytest.fail(f"Test tenant {tenant.org.org_id} does not list its own values {sorted(missing)} in its facets.")
     return (*events, *keys, *recorded, *([head_hash] if isinstance(head_hash, str) else []))
 
 
@@ -141,9 +153,9 @@ def probe_tenants(anon: E2EClient, boto3_session: boto3.session.Session) -> tupl
             status="active",
             created_at=datetime.now(UTC),
         )
-        tenants.append(
-            ProbeTenant(org=org, client=anon.with_token(credential.api_key.get_secret_value()).as_read_only())
-        )
+        client = anon.with_token(credential.api_key.get_secret_value())
+        record_own_values_once(client, credential.tenant_id)
+        tenants.append(ProbeTenant(org=org, client=client.as_read_only()))
     return tuple(tenants)
 
 

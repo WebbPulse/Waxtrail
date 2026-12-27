@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
@@ -24,7 +23,7 @@ from webbpulse.tenancy.core import new_org_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from e2e.isolation_tenants import ORGANIZATION_ID, STAGING_SSM_PREFIX, TENANT_PARAMETERS
+from e2e.isolation_tenants import STAGING_SSM_PREFIX, TENANT_PARAMETERS, seed_event
 
 if TYPE_CHECKING:
     from webbpulse.identity.api_keys import ApiKeyStore
@@ -112,14 +111,9 @@ def record_seed_event(api: httpx.Client, tenant_id: str, api_key: str) -> None:
     Raises:
         RuntimeError: When the API did not store the event.
     """
-    event = {
-        "organization_id": ORGANIZATION_ID,
-        "action": f"isolation.seeded_{tenant_id.lower()}",
-        "occurred_at": datetime.now(UTC).isoformat(),
-        "actor": {"id": "isolation-e2e"},
-        "target": {"type": f"tenant_{tenant_id.lower()}", "id": "isolation-e2e"},
-    }
-    response = api.post("/v1/events", headers={"Authorization": f"Bearer {api_key}"}, json={"events": [event]})
+    response = api.post(
+        "/v1/events", headers={"Authorization": f"Bearer {api_key}"}, json={"events": [seed_event(tenant_id)]}
+    )
     if response.status_code != HTTPStatus.OK or response.json()["results"][0]["status"] != "created":
         message = f"The seed event was not stored: the API answered {response.status_code}"
         raise RuntimeError(message)
