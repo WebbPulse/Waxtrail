@@ -1,0 +1,6 @@
+{
+  "runs": 5,
+  "pages": {
+    "events_after_sign_in": {"max_ready_ms": 8000, "max_lcp_ms": 6000}
+  }
+}

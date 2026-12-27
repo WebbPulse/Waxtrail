@@ -16,63 +16,25 @@ against the same code by the unit suite's `tests/test_isolation.py`.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final
 
 import pytest
-from pydantic import BaseModel, ConfigDict, SecretStr
 from webbpulse.e2e.isolation import IsolationCase, SeededResource, Tenant, assert_isolated, run_isolation
 from webbpulse.tenancy.core import Org, parse_org_id
 
-from e2e.isolation_tenants import ORGANIZATION_ID, SHARED_ACTION, STAGING_SSM_PREFIX, TENANT_PARAMETERS
+from e2e.isolation_tenants import ORGANIZATION_ID, SHARED_ACTION, TENANT_PARAMETERS
+from e2e.tenant_credentials import read_credential, ssm_prefix
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     import boto3
     import httpx
     from webbpulse.e2e.client import E2EClient
 
 ORGANIZATION_QUERY: Final = {"organization_id": ORGANIZATION_ID}
 """The required query of the event list and verify routes."""
-
-STAGING_ONLY_REASON: Final = (
-    "Only staging has isolation test tenants: production's events can never be deleted, so nothing is seeded there."
-)
-"""Why the suite skips anywhere but staging."""
-
-
-class TenantCredential(BaseModel):
-    """One test tenant's credential, as stored in SSM.
-
-    Attributes:
-        tenant_id: The tenant the key belongs to, a canonical ULID.
-        api_key: The tenant's admin API key.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    tenant_id: str
-    api_key: SecretStr
-
-
-class SsmReader(Protocol):
-    """The part of a boto3 SSM client the suite reads with."""
-
-    def get_parameter(self, *, Name: str, WithDecryption: bool) -> Mapping[str, Mapping[str, object]]:  # noqa: N803
-        """Read one parameter.
-
-        Args:
-            Name: The parameter's full name.
-            WithDecryption: Whether to decrypt a SecureString.
-
-        Returns:
-            The response, whose `Parameter.Value` is the value.
-        """
-        ...
 
 
 @dataclass(frozen=True)
@@ -86,31 +48,6 @@ class ProbeTenant:
 
     org: Org
     client: E2EClient
-
-
-def ssm_prefix() -> str:
-    """Return the SSM path of the test tenants' credentials, or skip outside staging.
-
-    Returns:
-        The prefix, without a trailing slash.
-    """
-    if os.environ.get("E2E_ENVIRONMENT", "").strip().lower() != "staging":
-        pytest.skip(STAGING_ONLY_REASON)
-    return STAGING_SSM_PREFIX
-
-
-def read_credential(ssm: SsmReader, name: str) -> TenantCredential:
-    """Read and validate one tenant's credential, never printing it.
-
-    Args:
-        ssm: A boto3 SSM client.
-        name: The parameter's full name.
-
-    Returns:
-        The credential.
-    """
-    response = ssm.get_parameter(Name=name, WithDecryption=True)
-    return TenantCredential.model_validate_json(str(response["Parameter"]["Value"]))
 
 
 def body(response: httpx.Response) -> dict[str, object]:
@@ -193,7 +130,7 @@ def probe_tenants(anon: E2EClient, boto3_session: boto3.session.Session) -> tupl
         The tenants.
     """
     prefix = ssm_prefix()
-    ssm: SsmReader = boto3_session.client("ssm")
+    ssm = boto3_session.client("ssm")
     tenants: list[ProbeTenant] = []
     for parameter in TENANT_PARAMETERS:
         credential = read_credential(ssm, f"{prefix}/{parameter}")
