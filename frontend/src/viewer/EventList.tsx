@@ -1,0 +1,133 @@
+/**
+ * The event list: one organization's events, newest first, drawn along the
+ * hash chain that joins them. It takes only props, so the console and the
+ * embeddable viewer share it.
+ */
+
+import { Badge } from '@webbpulse/ui';
+
+import type { AuditEvent, Outcome } from '../api/schemas';
+import { formatDay, formatInstant, formatNumber, formatTime, formatZone } from './format';
+
+/** Props of {@link EventList}. */
+export interface EventListProps {
+  /** The events to draw, newest first. */
+  events: readonly AuditEvent[];
+  /** The sequence of the open event, or null when none is open. */
+  selectedSeq: number | null;
+  /** Called with the event a person opens. */
+  onSelect: (event: AuditEvent) => void;
+}
+
+/** The events of one day. */
+interface Day {
+  label: string;
+  zone: string;
+  events: AuditEvent[];
+}
+
+/**
+ * Groups events that are next to each other by the day they happened.
+ *
+ * @param events - The events in list order.
+ * @returns The days in list order.
+ */
+function byDay(events: readonly AuditEvent[]): Day[] {
+  const days: Day[] = [];
+  for (const event of events) {
+    const label = formatDay(event.occurred_at);
+    const last = days.at(-1);
+    if (last?.label === label) {
+      last.events.push(event);
+    } else {
+      days.push({ label, zone: formatZone(event.occurred_at), events: [event] });
+    }
+  }
+  return days;
+}
+
+/** Props of {@link OutcomeBadge}. */
+export interface OutcomeBadgeProps {
+  /** How the event ended. */
+  outcome: Outcome;
+}
+
+/**
+ * Marks an event that did not succeed. A success carries no mark, so the
+ * exceptions stand out.
+ *
+ * @param props - The outcome.
+ * @returns The badge, or nothing for a success.
+ */
+export function OutcomeBadge({ outcome }: OutcomeBadgeProps) {
+  if (outcome === 'succeeded') {
+    return null;
+  }
+  return outcome === 'denied' ? (
+    <Badge variant="warning">Denied</Badge>
+  ) : (
+    <Badge variant="destructive">Failed</Badge>
+  );
+}
+
+/**
+ * Draws the events grouped by day. The line beside them is solid between
+ * events that are neighbours in the chain and dashed where filters hide the
+ * events in between.
+ *
+ * @param props - The events, the open one and the open handler.
+ * @returns The list.
+ */
+export function EventList({ events, selectedSeq, onSelect }: EventListProps) {
+  const nextOlder = new Map(events.map((event, index) => [event.seq, events[index + 1]?.seq]));
+  return (
+    <div className="wt-events">
+      {byDay(events).map((day) => (
+        <section key={`${day.label}-${String(day.events[0]?.seq)}`} aria-label={day.label}>
+          <div className="wt-day">
+            <h3>{day.label}</h3>
+            <span>Times in {day.zone}</span>
+          </div>
+          <ol className="wt-event-rows">
+            {day.events.map((event) => {
+              const older = nextOlder.get(event.seq);
+              const link = older === undefined ? 'end' : older === event.seq - 1 ? 'joined' : 'gap';
+              return (
+                <li key={event.id} data-link={link} data-outcome={event.outcome}>
+                  <button
+                    type="button"
+                    className="wt-event"
+                    aria-current={event.seq === selectedSeq ? 'true' : undefined}
+                    onClick={() => {
+                      onSelect(event);
+                    }}
+                  >
+                    <span className="wt-event-seq">{formatNumber(event.seq)}</span>
+                    <span className="wt-event-main">
+                      <span className="wt-event-action">{event.action}</span>
+                      <OutcomeBadge outcome={event.outcome} />
+                      {event.dry_run ? <Badge variant="outline">Dry run</Badge> : null}
+                      <span className="wt-event-who">
+                        {event.actor.name ?? event.actor.id}
+                        {event.target ? (
+                          <>
+                            <span aria-hidden="true"> → </span>
+                            <span className="wt-visually-hidden"> on </span>
+                            {event.target.label ?? event.target.id}
+                          </>
+                        ) : null}
+                      </span>
+                    </span>
+                    <time dateTime={event.occurred_at} title={formatInstant(event.occurred_at)}>
+                      {formatTime(event.occurred_at)}
+                    </time>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ))}
+    </div>
+  );
+}

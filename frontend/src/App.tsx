@@ -1,0 +1,76 @@
+/**
+ * Root component of the console: the session and the routes.
+ */
+
+import { createApiClient } from '@webbpulse/api-client';
+import { clearPolledQueryCache } from '@webbpulse/api-client/react';
+import { useState } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+
+import { createWaxtrailApi } from './api/waxtrail';
+import { EventsPage } from './components/EventsPage';
+import { Layout } from './components/Layout';
+import { SignInPage } from './components/SignInPage';
+import { SessionContext, type Credentials, type Session } from './session';
+
+/** Props of {@link App}. */
+export interface AppProps {
+  /** The API's origin. */
+  apiBaseUrl: string;
+  /** The transport; defaults to the browser's `fetch`. */
+  fetch?: typeof globalThis.fetch;
+  /** True when `fetch` answers with made-up events. */
+  sampleData?: boolean;
+}
+
+/**
+ * Renders the console. Everything but sign-in needs a session, and a session
+ * ends when the API stops accepting its key. The caller supplies the router.
+ *
+ * @param props - The API origin and the transport.
+ * @returns The console.
+ */
+export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
+  const [session, setSession] = useState<Session | null>(null);
+
+  /** Forgets the key and everything read with it. */
+  function signOut(): void {
+    clearPolledQueryCache();
+    setSession(null);
+  }
+
+  /**
+   * Tries the credentials and starts a session when the API accepts the key.
+   *
+   * @param credentials - The key and the organization.
+   */
+  async function signIn({ apiKey, organizationId }: Credentials): Promise<void> {
+    const options = {
+      baseUrl: apiBaseUrl,
+      credentials: 'omit' as const,
+      getAuthToken: () => apiKey,
+      ...(fetch ? { fetch } : {}),
+    };
+    await createWaxtrailApi(createApiClient(options)).listEvents(organizationId, {});
+    const api = createWaxtrailApi(createApiClient({ ...options, onUnauthorized: signOut }));
+    setSession({ id: crypto.randomUUID(), organizationId, api, signOut });
+  }
+
+  return (
+    <SessionContext value={session}>
+      <Routes>
+        <Route element={<Layout sampleData={sampleData} />}>
+          {session ? (
+            <>
+              <Route index element={<Navigate to="/events" replace />} />
+              <Route path="events" element={<EventsPage />} />
+              <Route path="*" element={<p className="wt-missing">Page not found.</p>} />
+            </>
+          ) : (
+            <Route path="*" element={<SignInPage onSignIn={signIn} />} />
+          )}
+        </Route>
+      </Routes>
+    </SessionContext>
+  );
+}
