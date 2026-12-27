@@ -407,7 +407,7 @@ describe('organizations', () => {
     }
   });
 
-  it('puts a key created in the guide into the copied command only', async () => {
+  it('copies a key created in the guide on its own, never in a command', async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const identity = {
@@ -415,9 +415,7 @@ describe('organizations', () => {
       organizations: [] as string[],
     };
     const fetch = openAccount(identity);
-    const command = await screen.findByLabelText('Command that sets the key');
-    expect(command.textContent).toContain('YOUR_API_KEY');
-    click('Create an ingest key');
+    fireEvent.click(await screen.findByRole('button', { name: 'Create an ingest key' }));
     type(/Name/, 'First ingest');
     click('Create key');
     await screen.findByText('Copy your new key');
@@ -425,12 +423,17 @@ describe('organizations', () => {
     const secret = screen.getByText(/_made_up_secret$/).textContent;
     click('I have stored it');
 
-    expect(screen.getByLabelText('Command that sets the key').textContent).not.toContain(secret);
     expect(document.documentElement.outerHTML).not.toContain(secret);
-    click('Copy key command');
+    for (const name of ['Copy key command', 'Copy new key', 'Copy request']) {
+      click(name);
+    }
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(`export WAXTRAIL_API_KEY='${secret}'`);
+      expect(writeText).toHaveBeenCalledTimes(3);
     });
+    const [command, key, request] = writeText.mock.calls.map(([text]) => text);
+    expect(key).toBe(secret);
+    expect(command).toContain('WAXTRAIL_API_KEY');
+    expect(`${command} ${request}`).not.toContain(secret);
     const created = fetch.mock.calls
       .map(([input, init]) => new Request(input, init))
       .find(({ method }) => method === 'POST');
