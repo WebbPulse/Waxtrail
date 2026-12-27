@@ -64,6 +64,15 @@ export const EventPageSchema = z.object({
   next_cursor: z.string().nullish(),
 });
 
+/** How many events a set of filters matches. */
+export const EventCountSchema = z.object({
+  total: z.number().int().nonnegative(),
+  total_is_lower_bound: z.boolean(),
+});
+
+/** How many events a set of filters matches, exactly or at least. */
+export type EventCount = z.infer<typeof EventCountSchema>;
+
 /** What the API found when it recomputed part of an organization's hash chain. */
 export const VerificationSchema = z.object({
   ok: z.boolean(),

@@ -92,16 +92,41 @@ async function checkNewest(): Promise<HTMLElement> {
 }
 
 /**
+ * Reads what the event list route was asked for.
+ *
+ * @param fetch - The transport.
+ * @param counting - Whether to read the requests for a total, or those for the list.
+ * @returns Each such request's search parameters, oldest first.
+ */
+function eventQueries(
+  fetch: ReturnType<typeof openConsole>,
+  counting: boolean,
+): Record<string, string>[] {
+  return fetch.mock.calls
+    .map(([input, init]) => new URL(new Request(input, init).url))
+    .filter(({ pathname }) => pathname === '/v1/events')
+    .filter(({ searchParams }) => searchParams.has('include_total') === counting)
+    .map(({ searchParams }) => Object.fromEntries(searchParams));
+}
+
+/**
  * Reads what the event list was asked for.
  *
  * @param fetch - The transport.
  * @returns Each list request's search parameters, oldest first.
  */
 function listQueries(fetch: ReturnType<typeof openConsole>): Record<string, string>[] {
-  return fetch.mock.calls
-    .map(([input, init]) => new URL(new Request(input, init).url))
-    .filter(({ pathname }) => pathname === '/v1/events')
-    .map(({ searchParams }) => Object.fromEntries(searchParams));
+  return eventQueries(fetch, false);
+}
+
+/**
+ * Reads what the matching total was asked for.
+ *
+ * @param fetch - The transport.
+ * @returns Each count request's search parameters, oldest first.
+ */
+function countQueries(fetch: ReturnType<typeof openConsole>): Record<string, string>[] {
+  return eventQueries(fetch, true);
 }
 
 /**
@@ -428,11 +453,79 @@ describe('events', () => {
     openPicker(/^Action/);
     fireEvent.click(await screen.findByRole('option', { name: 'issue.created' }));
     click('Apply filters');
-    await screen.findByText(/matching events?\.$/);
+    await screen.findByText('That is the oldest matching event.');
     expect(screen.getByText('Filters (1)')).toBeTruthy();
     const urls = fetch.mock.calls.map(([input, init]) => new Request(input, init).url);
     expect(urls.some((url) => url.includes('action=issue.created'))).toBe(true);
     expect(screen.getAllByRole('listitem')[0]?.dataset['link']).toBe('gap');
+  });
+
+  it("shows the API's total for the filters, not the rows loaded", async () => {
+    const fetch = openConsole({
+      path: '/events?action=issue.created',
+      wrap: onList((query) =>
+        query.get('include_total') === 'true'
+          ? Response.json({ events: [], total: 1234, total_is_lower_bound: false })
+          : null,
+      ),
+    });
+    await screen.findByText('1,234 matching events');
+    expect(countQueries(fetch)[0]).toMatchObject({
+      action: 'issue.created',
+      limit: '1',
+    });
+  });
+
+  it('drops the old total as soon as the filters change', async () => {
+    openConsole({
+      path: '/events?action=issue.created',
+      wrap: (sample) => (input, init) => {
+        const query = new URL(new Request(input, init).url).searchParams;
+        return query.has('include_total') && query.has('target_type')
+          ? new Promise<Response>(() => undefined)
+          : sample(input, init);
+      },
+    });
+    await screen.findByText(/^\d+ matching events$/);
+    openPicker(/^Target type/);
+    fireEvent.click(await screen.findByRole('option', { name: 'issue' }));
+    click('Apply filters');
+    await screen.findByText('Filters (2)');
+    expect(screen.queryByText(/matching events$/)).toBeNull();
+  });
+
+  it('calls a capped total a lower bound', async () => {
+    openConsole({
+      path: '/events?action=issue.created',
+      wrap: onList((query) =>
+        query.get('include_total') === 'true'
+          ? Response.json({ events: [], total: 10_000, total_is_lower_bound: true })
+          : null,
+      ),
+    });
+    await screen.findByText('At least 10,000 matching events');
+  });
+
+  it('shows no number while the count is not known, and counts nothing without filters', async () => {
+    const wrap = onList((query) =>
+      query.get('include_total') === 'true'
+        ? Response.json({ detail: 'Try later.' }, { status: 503 })
+        : null,
+    );
+    const filtered = openConsole({
+      api: { total: 20 },
+      path: '/events?action=issue.created',
+      wrap,
+    });
+    await screen.findByText('That is the oldest matching event.');
+    await waitFor(() => {
+      expect(countQueries(filtered).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText(/matching events?$/)).toBeNull();
+    cleanup();
+    const unfiltered = openConsole({ api: { total: 20 } });
+    await screen.findByText('That is the start of the chain.');
+    expect(countQueries(unfiltered)).toHaveLength(0);
   });
 
   it('says when known values are left out, and still takes one typed exactly', async () => {
@@ -452,7 +545,7 @@ describe('events', () => {
     });
     fireEvent.click(screen.getByRole('option', { name: 'Use “release.deployed”' }));
     click('Apply filters');
-    await screen.findByText(/matching events?\.$/);
+    await screen.findByText('That is the oldest matching event.');
     expect(listQueries(fetch).at(-1)?.['action']).toBe('release.deployed');
   });
 
@@ -471,7 +564,7 @@ describe('events', () => {
     });
     fireEvent.click(screen.getByRole('option', { name: 'Use “issue”' }));
     click('Apply filters');
-    await screen.findByText(/matching events?\.$/);
+    await screen.findByText('That is the oldest matching event.');
     expect(listQueries(fetch).at(-1)?.['target_type']).toBe('issue');
   });
 
