@@ -14,7 +14,7 @@ from webbpulse.tenancy.sealed import EnvelopeOpenFailed
 from webbpulse.tenancy.store import DynamoKekStore
 
 from waxtrail.db import KEYS_TABLE
-from waxtrail.sealing import SealingKeyring, build_keyring
+from waxtrail.sealing import SealingKeyring, UnreadableTenantKeyError, build_keyring
 from waxtrail.settings import get_settings
 
 from .tenants import TENANT_A, TENANT_B
@@ -319,3 +319,20 @@ def test_a_sealed_object_copied_to_another_key_does_not_open(keys_table: Reposit
 
     with pytest.raises(EnvelopeOpenFailed):
         keyring.open_object(TENANT_A, sealed.body, sealed.metadata(), object_key="other")
+
+
+def test_a_key_row_in_the_old_format_fails_by_name(keys_table: Repository, caplog: pytest.LogCaptureFixture) -> None:
+    """A row written before the shared keyring raises and logs what is wrong with it, and is left as it was."""
+    old_row = {**KEK_KEY, "wrapped_kek": b"old", "kms_key_id": "key", "created_at": FIXED_NOW.isoformat()}
+    keys_table.put(old_row)
+    keyring = build_keyring(get_settings())
+
+    with pytest.raises(UnreadableTenantKeyError, match=rf"{TENANT_A}.*no 'wrapped' field"):
+        keyring.encrypt(TENANT_A, b"x", purpose="event", bindings=BINDINGS)
+    with pytest.raises(UnreadableTenantKeyError):
+        keyring.opener(TENANT_A, purpose="event")
+
+    assert f"The KEK row of tenant {TENANT_A} is not in the shared keyring's format" in caplog.text
+    row = keys_table.get(KEK_KEY)
+    assert row is not None
+    assert row.keys() == old_row.keys()
