@@ -38,8 +38,8 @@ from waxtrail.db import TABLE, repository
 from waxtrail.domains.events.proof_router import DailyRoots, daily_roots
 from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints
 from waxtrail.domains.events.verify_router import chain_verifier
-from waxtrail.keyring import get_keyring
 from waxtrail.root_job import RootJob
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 

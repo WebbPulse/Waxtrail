@@ -10,9 +10,10 @@ from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint
 from waxtrail.cli import API_KEY_ENV, API_URL_ENV, EXIT_BROKEN, EXIT_ERROR, EXIT_OK, CliError, main
 from waxtrail.db import repository
 from waxtrail.domains.events.verify import ChainVerifier
-from waxtrail.keyring import get_keyring
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
+from .tenants import TENANT_A
 from .test_events_verify import app_client, events, item_at, seed, use_verifier
 
 if TYPE_CHECKING:
@@ -26,7 +27,7 @@ __all__ = ["app_client"]
 BASE = "https://waxtrail.test"
 
 
-def read_key(tenant_id: str = "t_a") -> str:
+def read_key(tenant_id: str = TENANT_A) -> str:
     """Mint a read key and return its plaintext.
 
     Args:

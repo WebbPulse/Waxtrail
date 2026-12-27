@@ -23,11 +23,12 @@ from waxtrail.domains.events.verify import (
     S3Checkpoints,
 )
 from waxtrail.domains.events.verify_router import TENANT_SHREDDED_VERIFY, chain_verifier
-from waxtrail.keyring import get_keyring
 from waxtrail.offboarding import shred_tenant
+from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 
+from .tenants import TENANT_A, TENANT_B
 from .test_checkpoint_job import BUCKET, s3
 from .test_events_ingest import bearer, make_event, post, stream_items
 
@@ -79,7 +80,7 @@ def use_verifier(client: TestClient, verifier: ChainVerifier) -> None:
     app.dependency_overrides[chain_verifier] = lambda: verifier
 
 
-def seed(client: TestClient, count: int, tenant_id: str = "t_a") -> None:
+def seed(client: TestClient, count: int, tenant_id: str = TENANT_A) -> None:
     """Store `count` events in tenant `tenant_id`'s `ws_1` stream, in order.
 
     Args:
@@ -93,7 +94,7 @@ def seed(client: TestClient, count: int, tenant_id: str = "t_a") -> None:
         assert response.status_code == 200, response.text
 
 
-def get_verify(client: TestClient, tenant_id: str = "t_a", **params: int | str) -> httpx2.Response:
+def get_verify(client: TestClient, tenant_id: str = TENANT_A, **params: int | str) -> httpx2.Response:
     """Call `GET /v1/verify` for organization `ws_1` with a read key.
 
     Args:
@@ -107,7 +108,7 @@ def get_verify(client: TestClient, tenant_id: str = "t_a", **params: int | str) 
     return client.get("/v1/verify", headers=bearer(tenant_id, READ), params={"organization_id": "ws_1", **params})
 
 
-def item_at(table: Table, seq: int, tenant_id: str = "t_a") -> dict[str, Any]:
+def item_at(table: Table, seq: int, tenant_id: str = TENANT_A) -> dict[str, Any]:
     """Read the stored event item at one sequence.
 
     Args:
@@ -127,7 +128,7 @@ def test_an_intact_chain_verifies_to_its_head(app_client: TestClient) -> None:
 
     body = get_verify(app_client).json()
 
-    head = read_head(events(), "t_a", "ws_1")
+    head = read_head(events(), TENANT_A, "ws_1")
     assert body["ok"] is True
     assert (body["from_seq"], body["to_seq"], body["checked"]) == (1, 3, 3)
     assert body["head"] == {"seq": 3, "hash": head.hash}
@@ -140,7 +141,7 @@ def test_verifying_needs_the_read_scope(app_client: TestClient) -> None:
     """A write-only key is refused, and so is no key at all."""
     seed(app_client, 1)
 
-    write_only = app_client.get("/v1/verify", headers=bearer("t_a"), params={"organization_id": "ws_1"})
+    write_only = app_client.get("/v1/verify", headers=bearer(TENANT_A), params={"organization_id": "ws_1"})
     anonymous = app_client.get("/v1/verify", params={"organization_id": "ws_1"})
 
     assert write_only.status_code == 403
@@ -151,7 +152,7 @@ def test_a_key_verifies_only_its_own_tenants_stream(app_client: TestClient) -> N
     """Another tenant asking for the same organization id sees its own empty stream."""
     seed(app_client, 2)
 
-    body = get_verify(app_client, tenant_id="t_b").json()
+    body = get_verify(app_client, tenant_id=TENANT_B).json()
 
     assert body["ok"] is True
     assert (body["head"]["seq"], body["checked"]) == (0, 0)
@@ -287,8 +288,8 @@ def test_a_long_range_is_verified_a_page_at_a_time(app_client: TestClient, table
 def test_a_shredded_tenant_cannot_be_verified(app_client: TestClient) -> None:
     """Nothing of a shredded tenant opens, so verification refuses rather than reporting a break."""
     seed(app_client, 2)
-    headers = bearer("t_a", READ)
-    shred_tenant(get_keyring(), events(), "t_a")
+    headers = bearer(TENANT_A, READ)
+    shred_tenant(get_keyring(), events(), TENANT_A)
 
     response = app_client.get("/v1/verify", headers=headers, params={"organization_id": "ws_1"})
 
@@ -315,7 +316,7 @@ def checkpointed(client: TestClient, s3: S3Client) -> None:
     use_verifier(client, ChainVerifier(events(), get_keyring(), S3Checkpoints(s3, BUCKET, get_keyring())))
 
 
-def put_checkpoint(s3: S3Client, head: StreamHead, tenant_id: str = "t_a") -> None:
+def put_checkpoint(s3: S3Client, head: StreamHead, tenant_id: str = TENANT_A) -> None:
     """Store a correctly sealed checkpoint for any head, as a rewritten history would.
 
     Args:
@@ -325,7 +326,8 @@ def put_checkpoint(s3: S3Client, head: StreamHead, tenant_id: str = "t_a") -> No
     """
     key = checkpoint_key(tenant_id, "ws_1", head)
     body = checkpoint_body(tenant_id, "ws_1", head, datetime.now(UTC))
-    s3.put_object(Bucket=BUCKET, Key=key, Body=get_keyring().seal_object(tenant_id, body, object_key=key))
+    sealed = get_keyring().seal_object(tenant_id, body, object_key=key)
+    s3.put_object(Bucket=BUCKET, Key=key, Body=sealed.body, Metadata=sealed.metadata())
 
 
 def test_the_chain_matches_its_nearest_checkpoint(app_client: TestClient, s3: S3Client) -> None:
@@ -341,7 +343,7 @@ def test_the_chain_matches_its_nearest_checkpoint(app_client: TestClient, s3: S3
 
     assert full["ok"] is True
     assert (full["checkpoint"]["seq"], full["checkpoint"]["matches"]) == (4, True)
-    assert full["checkpoint"]["hash"] == read_head(events(), "t_a", "ws_1").hash
+    assert full["checkpoint"]["hash"] == read_head(events(), TENANT_A, "ws_1").hash
     assert (partial["ok"], partial["checkpoint"]["seq"]) == (True, 2)
 
 
@@ -369,7 +371,7 @@ def test_a_checkpoint_beyond_the_head_exposes_a_truncated_stream(
     newest = item_at(table, 3)
     table.delete_item(Key={"PK": newest["PK"], "SK": newest["SK"]})
     table.put_item(
-        Item=head_item("t_a", "ws_1", StreamHead(seq=2, hash=str(item_at(table, 2)["hash"])), "2026-01-01T00:00:00Z")
+        Item=head_item(TENANT_A, "ws_1", StreamHead(seq=2, hash=str(item_at(table, 2)["hash"])), "2026-01-01T00:00:00Z")
     )
 
     broken = get_verify(app_client).json()["broken_link"]
@@ -381,8 +383,8 @@ def test_a_checkpoint_that_does_not_open_is_a_break(app_client: TestClient, s3: 
     """A forged object under a checkpoint name does not open under the tenant's KEK."""
     seed(app_client, 2)
     checkpointed(app_client, s3)
-    head = read_head(events(), "t_a", "ws_1")
-    s3.put_object(Bucket=BUCKET, Key=checkpoint_key("t_a", "ws_1", head), Body=b"not sealed")
+    head = read_head(events(), TENANT_A, "ws_1")
+    s3.put_object(Bucket=BUCKET, Key=checkpoint_key(TENANT_A, "ws_1", head), Body=b"not sealed")
 
     broken = get_verify(app_client).json()["broken_link"]
 
@@ -391,12 +393,12 @@ def test_a_checkpoint_that_does_not_open_is_a_break(app_client: TestClient, s3: 
 
 def test_a_checkpoint_moved_to_another_stream_does_not_open(app_client: TestClient, s3: S3Client) -> None:
     """A checkpoint is bound to its object key, so copying another stream's in place fails."""
-    seed(app_client, 2, tenant_id="t_a")
-    seed(app_client, 2, tenant_id="t_b")
+    seed(app_client, 2, tenant_id=TENANT_A)
+    seed(app_client, 2, tenant_id=TENANT_B)
     anchor(s3)
     checkpointed(app_client, s3)
-    source = checkpoint_key("t_b", "ws_1", read_head(events(), "t_b", "ws_1"))
-    target = checkpoint_key("t_a", "ws_1", read_head(events(), "t_a", "ws_1"))
+    source = checkpoint_key(TENANT_B, "ws_1", read_head(events(), TENANT_B, "ws_1"))
+    target = checkpoint_key(TENANT_A, "ws_1", read_head(events(), TENANT_A, "ws_1"))
     s3.delete_object(Bucket=BUCKET, Key=target)
     s3.put_object(Bucket=BUCKET, Key=target, Body=s3.get_object(Bucket=BUCKET, Key=source)["Body"].read())
 
