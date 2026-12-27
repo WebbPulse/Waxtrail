@@ -2,12 +2,25 @@
  * The Waxtrail API as the console uses it.
  */
 
-import type { ApiClient, PagedResponse } from '@webbpulse/api-client';
+import type { ApiClient, PagedResponse, PageFetcher } from '@webbpulse/api-client';
 
-import { EventPageSchema, VerificationSchema, type AuditEvent, type Verification } from './schemas';
+import {
+  ApiKeyPageSchema,
+  EventPageSchema,
+  MintedKeySchema,
+  VerificationSchema,
+  type ApiKey,
+  type AuditEvent,
+  type MintedKey,
+  type Scope,
+  type Verification,
+} from './schemas';
 
 /** The most events one list request asks for. */
 export const EVENT_PAGE_SIZE = 50;
+
+/** The most keys one list request asks for, which is the most the API gives. */
+export const KEY_PAGE_SIZE = 100;
 
 /** What narrows an event list. An absent field does not filter. */
 export interface EventFilters {
@@ -25,7 +38,17 @@ export interface EventFilters {
   to?: string;
 }
 
-/** The reads the event screens make. */
+/** What a new key is made from. */
+export interface NewKey {
+  /** A label to tell the key by. */
+  name: string;
+  /** What it may do. */
+  scopes: readonly Scope[];
+  /** When it stops working, as an ISO 8601 instant, or null for never. */
+  expiresAt: string | null;
+}
+
+/** The requests the console makes. */
 export interface WaxtrailApi {
   /** Reads one page of an organization's events, newest first. */
   listEvents: (
@@ -40,6 +63,14 @@ export interface WaxtrailApi {
     range: { fromSeq: number; toSeq?: number },
     signal?: AbortSignal,
   ) => Promise<Verification>;
+  /** Reads one page of the tenant's API keys, revoked ones included. */
+  listKeys: PageFetcher<ApiKey>;
+  /** Creates a key and answers with its secret, once. */
+  createKey: (key: NewKey) => Promise<MintedKey>;
+  /** Replaces a key. The old one keeps working for the grace period. */
+  rotateKey: (keyId: string, graceSeconds: number) => Promise<MintedKey>;
+  /** Revokes a key, and every key it created. */
+  revokeKey: (keyId: string) => Promise<void>;
 }
 
 /**
@@ -84,6 +115,33 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         parse: VerificationSchema,
       });
       return data;
+    },
+    listKeys: async (cursor, { signal }) => {
+      const { data } = await client.get('/v1/api-keys', {
+        query: { cursor, limit: KEY_PAGE_SIZE },
+        signal,
+        parse: ApiKeyPageSchema,
+      });
+      return { items: data.items, nextCursor: data.next_cursor };
+    },
+    createKey: async ({ name, scopes, expiresAt }) => {
+      const { data } = await client.post(
+        '/v1/api-keys',
+        { name, scopes, expires_at: expiresAt },
+        { parse: MintedKeySchema },
+      );
+      return data;
+    },
+    rotateKey: async (keyId, graceSeconds) => {
+      const { data } = await client.post(
+        `/v1/api-keys/${encodeURIComponent(keyId)}/rotate`,
+        { grace_seconds: graceSeconds },
+        { parse: MintedKeySchema },
+      );
+      return data;
+    },
+    revokeKey: async (keyId) => {
+      await client.delete(`/v1/api-keys/${encodeURIComponent(keyId)}`);
     },
   };
 }

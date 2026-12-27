@@ -10,6 +10,7 @@ import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { hasStatus } from './api/errors';
 import { createWaxtrailApi } from './api/waxtrail';
 import { EventsPage } from './components/EventsPage';
+import { KeysPage } from './components/KeysPage';
 import { Layout } from './components/Layout';
 import { SignInPage } from './components/SignInPage';
 import { SessionContext, type Credentials, type Session } from './session';
@@ -61,7 +62,13 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
       }
     }
     const api = createWaxtrailApi(createApiClient({ ...options, onUnauthorized: signOut }));
-    setSession({ id: crypto.randomUUID(), organizationId, api, signOut });
+    setSession({
+      id: crypto.randomUUID(),
+      organizationId,
+      api,
+      isOwnPrefix: (prefix) => apiKey.startsWith(prefix),
+      signOut,
+    });
   }
 
   return (
@@ -72,6 +79,7 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
             <>
               <Route index element={<Navigate to="/events" replace />} />
               <Route path="events" element={<EventsPage />} />
+              <Route path="keys" element={<KeysPage />} />
               <Route
                 path="*"
                 element={

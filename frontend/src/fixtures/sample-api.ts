@@ -3,7 +3,13 @@
  * review and component tests. Only `vite --mode fixtures` and tests load it.
  */
 
-import type { AuditEvent, Outcome, Verification } from '../api/schemas';
+import {
+  ApiKeySchema,
+  type ApiKey,
+  type AuditEvent,
+  type Outcome,
+  type Verification,
+} from '../api/schemas';
 import { computeHash, GENESIS_HASH } from '../viewer/hash';
 
 /** The organization the sample events belong to. */
@@ -173,7 +179,59 @@ export interface SampleApiOptions {
   brokenAt?: number;
   /** The key the API accepts. Any key works when absent. */
   apiKey?: string;
+  /** The keys the tenant has. Defaults to a few made-up ones. */
+  keys?: readonly ApiKey[];
 }
+
+/** What the sample API reads of a new key. */
+const NewKeySchema = ApiKeySchema.pick({ name: true, scopes: true, expires_at: true });
+
+/** The start of the sample key that a person is signed in with. */
+export const SAMPLE_KEY_PREFIX = 'wax_sample01';
+
+/** The sample keys. */
+export const SAMPLE_KEYS: readonly ApiKey[] = [
+  {
+    key_id: 'key_console',
+    name: 'Console admin',
+    prefix: SAMPLE_KEY_PREFIX,
+    scopes: ['events:read', 'events:write', 'org:manage'],
+    created_at: '2026-10-02T09:12:00Z',
+    expires_at: null,
+    last_used_at: '2026-12-27T16:40:00Z',
+    revoked_at: '',
+  },
+  {
+    key_id: 'key_ingest',
+    name: 'Production ingest',
+    prefix: 'wax_9fQ2mTz7',
+    scopes: ['events:write'],
+    created_at: '2026-10-02T09:15:00Z',
+    expires_at: null,
+    last_used_at: '2026-12-27T16:42:00Z',
+    revoked_at: '',
+  },
+  {
+    key_id: 'key_auditor',
+    name: 'Year-end auditor',
+    prefix: 'wax_Lk83hWpa',
+    scopes: ['events:read'],
+    created_at: '2026-12-01T14:00:00Z',
+    expires_at: '2099-01-31T00:00:00Z',
+    last_used_at: '',
+    revoked_at: '',
+  },
+  {
+    key_id: 'key_old',
+    name: 'Old ingest',
+    prefix: 'wax_c0Yx51Ra',
+    scopes: ['events:write'],
+    created_at: '2026-08-11T10:00:00Z',
+    expires_at: null,
+    last_used_at: '2026-10-02T09:20:00Z',
+    revoked_at: '2026-10-02T09:30:00Z',
+  },
+];
 
 /**
  * Builds a JSON response.
@@ -196,8 +254,53 @@ export function createSampleFetch({
   total = 1284,
   brokenAt,
   apiKey,
+  keys = SAMPLE_KEYS,
 }: SampleApiOptions = {}): typeof globalThis.fetch {
   const chain = sampleChain(total, brokenAt);
+  let stored = [...keys];
+
+  /**
+   * Stores a new sample key and answers with its made-up secret.
+   *
+   * @param key - What the key is made from.
+   * @returns The key and its secret.
+   */
+  function mint(key: Pick<ApiKey, 'name' | 'scopes' | 'expires_at'>): Response {
+    const serial = String(stored.length).padStart(3, '0');
+    const minted: ApiKey = {
+      ...key,
+      key_id: `key_new${serial}`,
+      prefix: `wax_newkey${serial.slice(-2)}`,
+      created_at: new Date().toISOString(),
+      last_used_at: '',
+      revoked_at: '',
+    };
+    stored = [...stored, minted];
+    return json({ ...minted, secret: `${minted.prefix}_made_up_secret` }, 201);
+  }
+
+  /**
+   * Answers a request about the tenant's keys.
+   *
+   * @param request - The request.
+   * @param keyId - The key the path names, if any.
+   * @returns The answer.
+   */
+  async function manageKeys(request: Request, keyId: string | undefined): Promise<Response> {
+    if (keyId === undefined) {
+      return request.method === 'POST'
+        ? mint(NewKeySchema.parse(await request.json()))
+        : json({ items: stored, next_cursor: null });
+    }
+    const key = stored.find((candidate) => candidate.key_id === keyId && !candidate.revoked_at);
+    if (!key) {
+      return json({ detail: { message: 'API key not found.', error_code: 'NOT_FOUND' } }, 404);
+    }
+    stored = stored.map((candidate) =>
+      candidate === key ? { ...key, revoked_at: new Date().toISOString() } : candidate,
+    );
+    return request.method === 'DELETE' ? new Response(null, { status: 204 }) : mint(key);
+  }
 
   /**
    * Answers one page of the event list.
@@ -286,6 +389,10 @@ export function createSampleFetch({
     }
     if (url.pathname === '/v1/verify') {
       return verify(await chain, url.searchParams);
+    }
+    const [, keyId] = /^\/v1\/api-keys(?:\/([^/]+))?/.exec(url.pathname) ?? [];
+    if (url.pathname.startsWith('/v1/api-keys')) {
+      return manageKeys(request, keyId);
     }
     return json({ detail: 'Not found.' }, 404);
   };

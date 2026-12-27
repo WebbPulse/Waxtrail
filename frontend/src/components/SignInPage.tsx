@@ -57,8 +57,8 @@ export function SignInPage({ onSignIn }: SignInPageProps) {
     >
       <h2>Open an audit trail</h2>
       <p>
-        Use a read-only API key: <code>events:read</code> is the only scope this page needs. The key
-        stays in this tab and is forgotten on reload.
+        Reading events needs a key with <code>events:read</code>. Managing keys also needs{' '}
+        <code>org:manage</code>. The key stays in this tab and is forgotten on reload.
       </p>
       <Field label="API key" required error={error ?? undefined}>
         {(control) => (
