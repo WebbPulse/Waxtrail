@@ -11,8 +11,8 @@ Lambda behind an API Gateway HTTP API, with DynamoDB and S3, serverless only
 ```bash
 uv sync --frozen
 docker compose up -d
-export DYNAMODB_ENDPOINT_URL=http://localhost:8001
-uv run python scripts/create_local_tables.py
+export DYNAMODB_ENDPOINT_URL=http://localhost:8001 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local
+uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --no-identity --prefix waxtrail-local --region us-west-2
 uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
 ```
