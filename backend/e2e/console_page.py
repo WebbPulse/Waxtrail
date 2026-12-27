@@ -11,11 +11,12 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
+from webbpulse.e2e.browser import ReadOnlyRouteGuard
 
 from e2e.isolation_tenants import ORGANIZATION_ID
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Locator, Page
+    from playwright.sync_api import BrowserContext, Locator, Page, Route
     from pydantic import SecretStr
 
 CONSOLE_ORIGIN: Final = "https://app.staging.waxtrail.dev"
@@ -44,6 +45,28 @@ def is_console_api_call(method: str, url: str) -> bool:
         True for an API request that is not a preflight.
     """
     return method != "OPTIONS" and url.startswith(API_PREFIX)
+
+
+def refuse_writes(context: BrowserContext) -> None:
+    """Abort every request the context sends the console's API that could change something.
+
+    Playwright stores its wrapper on the handler it is given, or on the object a method is bound
+    to, and `ReadOnlyRouteGuard` is frozen (PLAT-891). Plain functions take the wrapper instead.
+
+    Args:
+        context: The browser context, before it opens a page.
+    """
+    guard = ReadOnlyRouteGuard.for_api(CONSOLE_ORIGIN)
+
+    def is_guarded(url: str) -> bool:
+        """Whether a request goes to the console's origin."""
+        return guard.matches(url)
+
+    def refuse(route: Route) -> None:
+        """Continue a read and abort a write."""
+        guard(route)
+
+    context.route(is_guarded, refuse)
 
 
 @dataclass(frozen=True)

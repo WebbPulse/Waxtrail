@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from playwright.sync_api import expect
 from pydantic import SecretStr
-from webbpulse.e2e.browser import ReadOnlyRouteGuard
 
 from e2e.console_page import (
     CONSOLE_ORIGIN,
@@ -26,6 +25,7 @@ from e2e.console_page import (
     STORED_TEXT_SCRIPT,
     ConsolePage,
     is_console_api_call,
+    refuse_writes,
 )
 from e2e.isolation_tenants import TENANT_PARAMETERS
 from e2e.tenant_credentials import read_credential, ssm_prefix
@@ -83,8 +83,7 @@ def console_context(
     context = browser.new_context(base_url=CONSOLE_ORIGIN, viewport=VIEWPORT)
     context.set_default_timeout(e2e_env.browser_timeout_ms)
     context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
-    guard = ReadOnlyRouteGuard.for_api(CONSOLE_ORIGIN)
-    context.route(guard.matches, guard)
+    refuse_writes(context)
     try:
         yield context
     finally:
