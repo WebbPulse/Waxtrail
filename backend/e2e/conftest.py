@@ -14,6 +14,7 @@ import pytest
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
     from webbpulse.e2e import E2EEnvironment
 
@@ -76,6 +77,24 @@ def cors_request_headers() -> tuple[str, ...]:
         The lower-case header names.
     """
     return ("authorization", "content-type", "x-request-id", "x-retry-attempt")
+
+
+@pytest.fixture(scope="session")
+def browser_artifacts_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where browser traces and screenshots go: a temporary directory that is never uploaded.
+
+    Overrides the `webbpulse.e2e.browser` fixture for SEC-88. A trace can hold the staging gate
+    cookies and a session's secrets, and the shared workflow publishes
+    `backend/e2e-browser-artifacts`. `E2E_BROWSER_ARTIFACTS_DIR` is ignored for the same reason.
+    The override stays until Waxtrail is on the webbpulse release that closes PLAT-991.
+
+    Args:
+        tmp_path_factory: pytest's session temporary directory factory.
+
+    Returns:
+        A fresh directory under pytest's base temporary directory.
+    """
+    return tmp_path_factory.mktemp("e2e-browser-artifacts")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
