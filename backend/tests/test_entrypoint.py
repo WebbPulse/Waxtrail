@@ -14,6 +14,7 @@ def test_entrypoint_builds_every_route() -> None:
         "/health",
         "/v1/events",
         "/v1/events/{seq}",
+        "/v1/facets",
         "/v1/me",
         "/v1/verify",
         "/v1/streams/{organization_id}/proof",

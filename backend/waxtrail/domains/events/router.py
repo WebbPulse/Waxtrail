@@ -20,6 +20,7 @@ from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_write
+from waxtrail.domains.events.facets import remembered_facets
 from waxtrail.domains.events.schema import EventError, ValidatedEvent, request_body_schema, validate_event
 from waxtrail.domains.events.store import EventStore, WriteResult
 from waxtrail.sealing import get_keyring
@@ -75,7 +76,7 @@ def event_store() -> EventStore:
     Returns:
         The store over the event table, sealing with the process-wide tenant keyring.
     """
-    return EventStore(repository(get_settings()), get_keyring())
+    return EventStore(repository(get_settings()), get_keyring(), remembered=remembered_facets())
 
 
 def rate_limiter() -> RateLimiter:

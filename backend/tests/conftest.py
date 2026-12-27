@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
 
 from waxtrail.db import TABLES
+from waxtrail.domains.events.facets import reset_remembered_facets
 from waxtrail.sealing import reset_keyring_cache
 from waxtrail.settings import get_settings, reset_settings_cache
 from waxtrail.wiring import build_app
@@ -36,7 +37,7 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch: The pytest monkeypatch fixture.
 
     Yields:
-        Nothing; the settings and keyring caches are reset on either side of the test.
+        Nothing; the settings, keyring and facet caches are reset on either side of the test.
     """
     for name, value in TEST_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
@@ -52,9 +53,11 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()
     reset_keyring_cache()
+    reset_remembered_facets()
     yield
     reset_settings_cache()
     reset_keyring_cache()
+    reset_remembered_facets()
 
 
 @pytest.fixture
