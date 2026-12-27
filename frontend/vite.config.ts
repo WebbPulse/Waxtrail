@@ -9,9 +9,21 @@ export default defineConfig(({ command, mode }) => ({
   plugins: [react()],
   define: { __SAMPLE_DATA__: JSON.stringify(command === 'serve' && mode === 'fixtures') },
   test: {
-    environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}', '*.test.ts'],
-    setupFiles: ['src/testing/setup.ts'],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'console',
+          environment: 'jsdom',
+          include: ['src/**/*.test.{ts,tsx}'],
+          setupFiles: ['src/testing/setup.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: { name: 'build', environment: 'node', include: ['*.test.ts'] },
+      },
+    ],
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],
