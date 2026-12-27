@@ -300,6 +300,54 @@ pre {
   margin-left: auto;
 }
 
+.wt-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: auto;
+  gap: 0.5rem;
+}
+
+.wt-check-record {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+}
+
+.wt-check-note {
+  color: var(--wp-color-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.wt-checks {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.wt-checks li {
+  display: grid;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--wp-color-border);
+  gap: 0.125rem 0.625rem;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.wt-checks li > :not(:first-child) {
+  grid-column: 2;
+}
+
+.wt-checks li > strong {
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-checks li[data-result='passed'] .wt-mark {
+  color: var(--wp-color-success);
+}
+
+.wt-checks li[data-result='failed'] .wt-mark {
+  color: var(--wp-color-destructive);
+}
+
 .wt-skeleton-strip {
   height: 3.75rem;
 }
@@ -1009,7 +1057,8 @@ pre {
     padding: 1rem 0.75rem 3rem;
   }
 
-  .wt-status > button {
+  .wt-status > button,
+  .wt-status-actions {
     margin-left: 0;
   }
 

@@ -13,6 +13,8 @@ import { hasStatus } from './errors';
 import {
   ApiKeyPageSchema,
   AuditEventSchema,
+  CheckRunPageSchema,
+  CheckRunSchema,
   EventCountSchema,
   EventExportSchema,
   EventPageSchema,
@@ -22,6 +24,7 @@ import {
   VerificationSchema,
   type ApiKey,
   type AuditEvent,
+  type CheckRun,
   type EventCount,
   type EventExport,
   type ExportFormat,
@@ -33,6 +36,9 @@ import {
 
 /** The most events one list request asks for. */
 export const EVENT_PAGE_SIZE = 50;
+
+/** The most recorded checks one list request asks for. */
+export const CHECK_PAGE_SIZE = 20;
 
 /** The most keys one list request asks for, which is the most the API gives. */
 export const KEY_PAGE_SIZE = 100;
@@ -107,6 +113,14 @@ export interface WaxtrailApi {
     range: { fromSeq: number; toSeq?: number },
     signal?: AbortSignal,
   ) => Promise<Verification>;
+  /** Reads one page of an organization's recorded checks, newest first. */
+  listChecks: (
+    organizationId: string,
+    page?: { cursor?: string | undefined; limit?: number },
+    signal?: AbortSignal,
+  ) => Promise<PagedResponse<CheckRun>>;
+  /** Starts a recorded check of the whole chain, or continues one by its id, one page at a time. */
+  recordCheck: (organizationId: string, runId?: string, signal?: AbortSignal) => Promise<CheckRun>;
   /** Starts exporting the events that match the filters. */
   startExport: (
     organizationId: string,
@@ -229,6 +243,27 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         ...(signal ? { signal } : {}),
         parse: VerificationSchema,
       });
+      return data;
+    },
+    listChecks: async (organizationId, { cursor, limit = CHECK_PAGE_SIZE } = {}, signal) => {
+      const { data } = await client.get('/v1/verify-runs', {
+        query: { organization_id: organizationId, cursor, limit },
+        ...(signal ? { signal } : {}),
+        parse: CheckRunPageSchema,
+      });
+      return {
+        items: data.runs,
+        next_cursor: data.next_cursor ?? null,
+        total: null,
+        total_is_lower_bound: false,
+      };
+    },
+    recordCheck: async (organizationId, runId, signal) => {
+      const { data } = await client.post(
+        '/v1/verify-runs',
+        { organization_id: organizationId, ...(runId === undefined ? {} : { run_id: runId }) },
+        { ...(signal ? { signal } : {}), parse: CheckRunSchema },
+      );
       return data;
     },
     startExport: async (organizationId, filters, format) => {

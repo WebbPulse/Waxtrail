@@ -1,6 +1,6 @@
 /**
- * The organization's event total, and a check of its whole hash chain on
- * demand.
+ * The organization's event total, its last recorded check, and a check of its
+ * whole hash chain on demand.
  */
 
 import { usePolledQuery } from '@webbpulse/api-client/react';
@@ -8,12 +8,14 @@ import { Button, LoadError, Skeleton } from '@webbpulse/ui';
 import { useEffect, useRef, useState } from 'react';
 
 import { explain, hasStatus } from '../api/errors';
-import type { Verification } from '../api/schemas';
+import type { CheckRun, Verification } from '../api/schemas';
 import { useOrganizationId, useSession } from '../session';
 import { FAILED_NEXT_STEP } from '../viewer/ChainCheck';
 import { formatInstant, formatNumber, type TimeZoneChoice } from '../viewer/format';
 import { Mark } from '../viewer/Mark';
 import { Seal } from '../viewer/Seal';
+import { CheckHistory } from './CheckHistory';
+import { describeCheck } from './check-runs';
 
 /** What walking the whole chain found. */
 interface Walk {
@@ -73,6 +75,57 @@ function judge({ ok, toSeq, checked, checkpoint, broken }: Walk, zone: TimeZoneC
   };
 }
 
+/** Props of {@link LastCheck}. */
+interface LastCheckProps {
+  /** The newest recorded check, null when there is none, undefined until it is known. */
+  run: CheckRun | null | undefined;
+  /** Whether the newest check could not be read. */
+  failed: boolean;
+  /** How many events are recorded now. */
+  total: number;
+  /** The zone times are written in. */
+  zone: TimeZoneChoice;
+}
+
+/**
+ * Says when the chain was last checked on the record, and what that found.
+ *
+ * @param props - The newest check and how it is read.
+ * @returns The sentence, with its sign.
+ */
+function LastCheck({ run, failed, total, zone }: LastCheckProps) {
+  if (run === undefined) {
+    return failed ? (
+      <>
+        <Mark result="unchecked" />
+        <span>The last recorded check could not be loaded.</span>
+      </>
+    ) : null;
+  }
+  if (run === null) {
+    return (
+      <>
+        <Mark result="unchecked" />
+        <span>Never checked on the record</span>
+      </>
+    );
+  }
+  const { result, when, finding } = describeCheck(run, zone);
+  const newer = total - run.to_seq;
+  return (
+    <>
+      <Mark result={result} />
+      <span>
+        {result === 'unchecked' ? 'Last check started' : 'Last checked'} {when}. {finding}
+        {result === 'passed' && newer > 0
+          ? ` ${formatNumber(newer)} newer ${newer === 1 ? 'event is' : 'events are'} not covered.`
+          : null}
+        {result === 'failed' ? ` ${FAILED_NEXT_STEP}` : null}
+      </span>
+    </>
+  );
+}
+
 /** Props of {@link ChainStatus}. */
 export interface ChainStatusProps {
   /** The zone times are written in. */
@@ -81,7 +134,7 @@ export interface ChainStatusProps {
 
 /**
  * Shows how many events the organization has recorded and lets a person
- * recompute every link from the first event to the last.
+ * recompute every link from the first event to the last, or record that check.
  *
  * @param props - The zone times are written in.
  * @returns The status strip.
@@ -95,6 +148,14 @@ export function ChainStatus({ zone }: ChainStatusProps) {
     ({ signal }) => api.verify(organizationId, { fromSeq: 1, toSeq: 1 }, signal),
     { queryKey: ['head', id, organizationId] },
   );
+
+  const last = usePolledQuery<{ run: CheckRun | null }>(
+    async ({ signal }) => ({
+      run: (await api.listChecks(organizationId, { limit: 1 }, signal)).items[0] ?? null,
+    }),
+    { queryKey: ['last-check', id, organizationId] },
+  );
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   useEffect(
     () => () => {
@@ -165,8 +226,10 @@ export function ChainStatus({ zone }: ChainStatusProps) {
   }
 
   const total = head.data.head.seq;
+  const run = last.data?.run;
+  const shown = check.status === 'idle' && run ? describeCheck(run, zone).result : check.status;
   return (
-    <div className="wt-status" data-result={check.status}>
+    <div className="wt-status" data-result={shown}>
       <p className="wt-total">
         <strong>{formatNumber(total)}</strong> {total === 1 ? 'event' : 'events'} recorded
       </p>
@@ -174,7 +237,9 @@ export function ChainStatus({ zone }: ChainStatusProps) {
         {check.status === 'running'
           ? `Checked ${formatNumber(check.checked)} of ${formatNumber(check.total)}`
           : null}
-        {check.status === 'idle' && total > 0 ? 'Chain not checked yet' : null}
+        {check.status === 'idle' && total > 0 ? (
+          <LastCheck run={run} failed={last.error !== null} total={total} zone={zone} />
+        ) : null}
         {'message' in check ? (
           <>
             {check.status === 'failed' && check.brokenHash ? (
@@ -186,16 +251,38 @@ export function ChainStatus({ zone }: ChainStatusProps) {
         ) : null}
       </p>
       {total > 0 ? (
-        <Button
-          variant="outline"
-          size="sm"
-          loading={check.status === 'running'}
-          onClick={() => {
-            void verifyAll();
+        <div className="wt-status-actions">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setHistoryOpen(true);
+            }}
+          >
+            Check history
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={check.status === 'running'}
+            onClick={() => {
+              void verifyAll();
+            }}
+          >
+            Verify whole chain
+          </Button>
+        </div>
+      ) : null}
+      {historyOpen ? (
+        <CheckHistory
+          zone={zone}
+          onRecorded={() => {
+            void last.refetch();
           }}
-        >
-          Verify whole chain
-        </Button>
+          onClose={() => {
+            setHistoryOpen(false);
+          }}
+        />
       ) : null}
     </div>
   );
