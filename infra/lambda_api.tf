@@ -96,6 +96,13 @@ locals {
         Resource = ["${aws_s3_bucket.exports.arn}/exports/*/status.json"]
       },
       {
+        Sid       = "ExportsEncrypt"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = [module.tenant_foundation.pooled_key_arn]
+        Condition = local.export_object_key_condition
+      },
+      {
         Sid      = "ExportsStart"
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]

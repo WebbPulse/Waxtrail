@@ -2,6 +2,13 @@ locals {
   export_function_name = "${local.prefix}-export"
   export_bucket_name   = "${local.prefix}-exports-${data.aws_caller_identity.current.account_id}"
 
+  export_object_key_condition = {
+    StringEquals = {
+      "kms:ViaService"                   = "s3.${var.aws_region}.amazonaws.com"
+      "kms:EncryptionContext:aws:s3:arn" = aws_s3_bucket.exports.arn
+    }
+  }
+
   export_runtime_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -45,6 +52,13 @@ locals {
         Action   = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:PutObject"]
         Resource = ["${aws_s3_bucket.exports.arn}/exports/*"]
       },
+      {
+        Sid       = "EncryptExports"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = [module.tenant_foundation.pooled_key_arn]
+        Condition = local.export_object_key_condition
+      },
     ]
   })
 }
@@ -75,8 +89,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "exports" {
 
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = module.tenant_foundation.pooled_key_arn
     }
+    bucket_key_enabled = true
   }
 }
 

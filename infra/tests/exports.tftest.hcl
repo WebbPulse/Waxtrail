@@ -141,6 +141,18 @@ run "export_worker_reads_events_and_writes_only_exports" {
         Action   = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:PutObject"]
         Resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012/exports/*"]
       },
+      {
+        Sid      = "EncryptExports"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = ["arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"]
+        Condition = {
+          StringEquals = {
+            "kms:ViaService"                   = "s3.us-west-2.amazonaws.com"
+            "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::waxtrail-staging-exports-123456789012"
+          }
+        }
+      },
     ]
     error_message = "The export worker may read events, open existing KEKs and read and write export objects; nothing else."
   }
@@ -154,9 +166,25 @@ run "export_worker_reads_events_and_writes_only_exports" {
       { action = ["s3:ListBucket"], resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012"] },
       { action = ["s3:GetObject"], resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012/exports/*"] },
       { action = ["s3:PutObject"], resource = ["arn:aws:s3:::waxtrail-staging-exports-123456789012/exports/*/status.json"] },
+      { action = ["kms:Decrypt", "kms:GenerateDataKey"], resource = ["arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"] },
       { action = ["lambda:InvokeFunction"], resource = ["arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-export"] },
     ]
     error_message = "The API may read exports, write only their status and start only the export worker."
+  }
+
+  assert {
+    condition = [
+      for statement in jsondecode(local.api_runtime_policy).Statement : statement.Condition
+      if statement.Sid == "ExportsEncrypt"
+      ] == [
+      {
+        StringEquals = {
+          "kms:ViaService"                   = "s3.us-west-2.amazonaws.com"
+          "kms:EncryptionContext:aws:s3:arn" = "arn:aws:s3:::waxtrail-staging-exports-123456789012"
+        }
+      },
+    ]
+    error_message = "The API may use the pooled key for exports only through S3 and only for the exports bucket."
   }
 
   assert {
@@ -180,6 +208,16 @@ run "exports_are_private_and_expire_in_a_day" {
       && aws_s3_bucket_public_access_block.exports.restrict_public_buckets
     )
     error_message = "The exports bucket blocks every form of public access."
+  }
+
+  assert {
+    condition = alltrue([
+      for rule in aws_s3_bucket_server_side_encryption_configuration.exports.rule :
+      rule.bucket_key_enabled
+      && rule.apply_server_side_encryption_by_default[0].sse_algorithm == "aws:kms"
+      && rule.apply_server_side_encryption_by_default[0].kms_master_key_id == "arn:aws:kms:us-west-2:123456789012:key/00000000-0000-0000-0000-000000000000"
+    ])
+    error_message = "Exports hold decrypted events, so they are encrypted under the pooled tenant key."
   }
 
   assert {
