@@ -424,6 +424,9 @@ export function createSampleFetch({
     return json({
       events: found.slice(start, end),
       next_cursor: end < found.length ? String(end) : null,
+      ...(query.get('include_total') === 'true'
+        ? { total: found.length, total_is_lower_bound: false }
+        : {}),
     });
   }
 

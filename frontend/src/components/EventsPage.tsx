@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { explain, hasStatus } from '../api/errors';
-import type { AuditEvent } from '../api/schemas';
+import type { AuditEvent, EventCount } from '../api/schemas';
 import { useOrganizationId, useSession } from '../session';
 import type { ChainCheckState } from '../viewer/ChainCheck';
 import { EventDetail } from '../viewer/EventDetail';
@@ -24,6 +24,20 @@ import { EVENT_PARAM, eventsPath } from './organizations';
 
 /** How often an open event is read again. It never changes, so rarely. */
 const EVENT_REREAD_MS = 86_400_000;
+
+/** How often the matching total is counted again. The list is read once too, so rarely. */
+const COUNT_REREAD_MS = 86_400_000;
+
+/**
+ * Says how many events the filters match.
+ *
+ * @param count - The API's count.
+ * @returns The words, which call a lower bound one.
+ */
+function describeCount({ total, total_is_lower_bound: atLeast }: EventCount): string {
+  const noun = total === 1 ? 'event' : 'events';
+  return `${atLeast ? 'At least ' : ''}${formatNumber(total)} matching ${noun}`;
+}
 
 /**
  * Reads the sequence of the open event from the address.
@@ -154,6 +168,16 @@ export function EventsPage() {
         api.listEvents(organizationId, toEventFilters(applied), cursor, signal),
     });
   const events = items ?? [];
+  const count = usePolledQuery<EventCount>(
+    ({ signal }) => api.countEvents(organizationId, toEventFilters(applied), signal),
+    {
+      queryKey: ['event-count', id, organizationId, filtersKey, generation],
+      enabled: filtersKey !== '',
+      intervalMs: COUNT_REREAD_MS,
+      cacheTimeMs: 0,
+    },
+  );
+  const matching = filtersKey === '' ? null : count.data;
   const listed = events.find((event) => event.seq === selectedSeq);
   const linked = usePolledQuery<{ event: AuditEvent | null }>(
     async ({ signal }) => ({
@@ -213,6 +237,9 @@ export function EventsPage() {
       <div className="wt-list-pane">
         <header className="wt-page-head">
           <h2>Events</h2>
+          <p className="wt-match-count" role="status">
+            {matching && matching.total > 0 ? describeCount(matching) : null}
+          </p>
           <ZoneSwitch zone={zone} onChange={setZone} />
         </header>
         <ChainStatus zone={zone} />
@@ -277,7 +304,7 @@ export function EventsPage() {
           <p className="wt-list-end">
             {filtersKey === ''
               ? 'That is the start of the chain.'
-              : `${formatNumber(events.length)} matching ${events.length === 1 ? 'event' : 'events'}.`}
+              : 'That is the oldest matching event.'}
           </p>
         ) : null}
       </div>
