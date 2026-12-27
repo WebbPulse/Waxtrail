@@ -17,7 +17,7 @@ import { useSearchParams } from 'react-router-dom';
 
 import { explain, hasStatus } from '../api/errors';
 import type { AuditEvent, EventCount } from '../api/schemas';
-import { usePhoneWidth } from '../phone';
+import { ONE_PANE_QUERY, usePhoneWidth } from '../phone';
 import { useOrganizationId, useSession } from '../session';
 import { useShortcuts } from '../shortcuts';
 import type { ChainCheckState } from '../viewer/ChainCheck';
@@ -109,6 +109,21 @@ function moveAlong(step: 1 | -1): boolean {
  */
 function isOnRow(): boolean {
   return eventRows().some((row) => row === document.activeElement);
+}
+
+/**
+ * Gives the focus back to the list once an event closes. A row that already has
+ * it keeps it. The page scrolls to the row only where the event had replaced the
+ * list, since beside it the list is still where the reader left it.
+ *
+ * @param seq - The event that closed.
+ */
+function returnToRow(seq: number): void {
+  if (!isOnRow()) {
+    document
+      .querySelector<HTMLElement>(`[data-seq='${String(seq)}'] button`)
+      ?.focus({ preventScroll: !window.matchMedia(ONE_PANE_QUERY).matches });
+  }
 }
 
 /** Props of {@link OpenEvent}. */
@@ -246,7 +261,7 @@ export function EventsPage() {
     if (selectedSeq !== null) {
       pane.current?.focus({ preventScroll: true });
     } else if (opened.current !== null) {
-      document.querySelector<HTMLElement>(`[data-seq='${String(opened.current)}'] button`)?.focus();
+      returnToRow(opened.current);
     }
     opened.current = selectedSeq;
   }, [selectedSeq]);

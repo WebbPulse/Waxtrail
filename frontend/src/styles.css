@@ -472,6 +472,10 @@ kbd {
   grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
 }
 
+.wt-filter-form :is(input, button) {
+  scroll-margin-top: 6.5rem;
+}
+
 .wt-filter-actions {
   display: flex;
   gap: 0.5rem;

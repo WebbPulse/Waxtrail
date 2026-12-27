@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
 import { createSampleFetch, SAMPLE_ORGANIZATION } from './fixtures/sample-api';
+import { ONE_PANE_QUERY } from './phone';
 import { setCharacterShortcuts, SHORTCUTS_STORAGE_KEY } from './shortcuts';
 
 /** The key the sample API accepts. */
@@ -49,6 +50,7 @@ function focusedRow(): number {
 describe('keyboard shortcuts', () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     setCharacterShortcuts(true);
   });
 
@@ -85,8 +87,30 @@ describe('keyboard shortcuts', () => {
     expect(focusedRow()).toBe(3);
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(screen.queryByRole('complementary', { name: 'Open event' })).toBeNull();
-    expect(focusedRow()).toBe(2);
+    expect(focusedRow()).toBe(3);
   });
+
+  it.each([
+    { layout: 'beside the list', onePane: false, preventScroll: true },
+    { layout: 'in place of the list', onePane: true, preventScroll: false },
+  ])(
+    'gives the focus back to the row of an event shown $layout',
+    async ({ onePane, preventScroll }) => {
+      await openEvents();
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+        Object.defineProperty(matchMedia(query), 'matches', {
+          value: onePane && query === ONE_PANE_QUERY,
+        }),
+      );
+      const row = within(screen.getAllByRole('listitem')[2]!).getByRole('button');
+      fireEvent.click(row);
+      const focus = vi.spyOn(row, 'focus');
+      press('Escape');
+      expect(focusedRow()).toBe(2);
+      expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll });
+    },
+  );
 
   it('keeps the event open when Escape closes a dialog above it', async () => {
     await openEvents('?event=5');
