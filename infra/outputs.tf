@@ -117,3 +117,18 @@ output "staging_access_gate_user_pool_id" {
   description = "Cognito user pool of the staging access gate's allowed users; null when the gate is off"
   value       = one(module.staging_access_gate[*].user_pool_id)
 }
+
+output "console_url" {
+  description = "Public URL of the console, null while the environment has no hosted zone to serve it from"
+  value       = one(module.console[*].frontend_url)
+}
+
+output "console_bucket_name" {
+  description = "Bucket the frontend deploy syncs the console into, the value of CONSOLE_S3_BUCKET"
+  value       = one(module.console[*].bucket_name)
+}
+
+output "console_distribution_id" {
+  description = "CloudFront distribution serving the console, the value of CONSOLE_CLOUDFRONT_DISTRIBUTION_ID"
+  value       = one(module.console[*].distribution_id)
+}

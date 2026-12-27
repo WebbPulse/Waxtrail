@@ -111,6 +111,11 @@ module "github_actions_role" {
       resources = [module.api_lambda.alias_arn]
     },
   ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_isolation_statements, local.github_actions_lambda_artifact_statements)
+
+  spa_deploy = local.console_enabled ? {
+    bucket_arns       = module.console[*].bucket_arn
+    distribution_arns = module.console[*].distribution_arn
+  } : null
 }
 
 module "github_actions_ci_role" {
