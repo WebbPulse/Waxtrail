@@ -152,7 +152,7 @@ def test_plaintext_is_returned_once_and_only_its_hash_is_stored(client: TestClie
 
     assert plaintext not in listing.text
     assert hash_key(plaintext) not in listing.text
-    assert {"secret", "key_hash"} & set(listing.json()[0]) == set()
+    assert {"secret", "key_hash"} & set(listing.json()["items"][0]) == set()
     item = repository(get_settings(), API_KEYS_TABLE).table.get_item(Key={"key_hash": hash_key(plaintext)}).get("Item")
     assert item is not None
     assert item["key_id"] == created["key_id"]
@@ -167,7 +167,7 @@ def test_listing_shows_only_the_callers_tenant(client: TestClient, admin: dict[s
     other_admin = bearer("t_b")
     theirs = create(client, other_admin).json()
 
-    listed = {key["key_id"] for key in client.get("/v1/api-keys", headers=admin).json()}
+    listed = {key["key_id"] for key in client.get("/v1/api-keys", headers=admin).json()["items"]}
 
     assert mine["key_id"] in listed
     assert theirs["key_id"] not in listed
@@ -197,9 +197,33 @@ def test_listing_marks_revoked_keys(client: TestClient, admin: dict[str, str]) -
     created = create(client, admin).json()
     client.delete(f"/v1/api-keys/{created['key_id']}", headers=admin)
 
-    listed = {key["key_id"]: key for key in client.get("/v1/api-keys", headers=admin).json()}
+    listed = {key["key_id"]: key for key in client.get("/v1/api-keys", headers=admin).json()["items"]}
 
     assert listed[created["key_id"]]["revoked_at"]
+
+
+def test_listing_pages_with_a_cursor(client: TestClient, admin: dict[str, str]) -> None:
+    """A limited listing answers one page and a cursor that reads on to the rest of the tenant."""
+    created = {create(client, admin).json()["key_id"] for _ in range(2)}
+
+    first = client.get("/v1/api-keys", headers=admin, params={"limit": 1}).json()
+    rest = client.get("/v1/api-keys", headers=admin, params={"cursor": first["next_cursor"]}).json()
+
+    assert len(first["items"]) == 1
+    assert first["next_cursor"]
+    assert created <= {key["key_id"] for key in first["items"] + rest["items"]}
+
+
+def test_listing_refuses_another_tenants_cursor(client: TestClient, admin: dict[str, str]) -> None:
+    """A cursor minted for one tenant is a 422 for another, never a page of the first tenant's keys."""
+    other_admin = bearer("t_b")
+    for _ in range(2):
+        create(client, other_admin)
+    cursor = client.get("/v1/api-keys", headers=other_admin, params={"limit": 1}).json()["next_cursor"]
+
+    response = client.get("/v1/api-keys", headers=admin, params={"cursor": cursor})
+
+    assert response.status_code == 422
 
 
 def test_every_route_needs_a_key(client: TestClient, table: Table) -> None:
