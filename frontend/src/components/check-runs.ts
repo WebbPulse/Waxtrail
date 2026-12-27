@@ -35,7 +35,9 @@ export function describeCheck(run: CheckRun, zone: TimeZoneChoice): CheckDescrip
       when: formatInstant(run.updated_at, zone),
       finding: broken
         ? `It failed at event ${formatNumber(broken.seq)}: ${broken.reason}.`
-        : 'It failed. The server did not say where.',
+        : checkpoint?.matches === false
+          ? `It failed: the events do not match the checkpoint anchored at event ${formatNumber(checkpoint.seq)}.`
+          : 'It failed. The server did not say where.',
     };
   }
   const range = `events 1 to ${formatNumber(run.to_seq)}`;

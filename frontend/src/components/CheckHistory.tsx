@@ -55,6 +55,7 @@ export interface CheckHistoryProps {
 /**
  * Lists past checks, newest first, reading more as the reader scrolls.
  * Recording one leaves a permanent event, so it is its own button and says so.
+ * Each opening reads its own list, so a check recorded since is never missing.
  *
  * @param props - The zone and the handlers.
  * @returns The dialog.
@@ -62,12 +63,12 @@ export interface CheckHistoryProps {
 export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
   const { api, id } = useSession();
   const organizationId = useOrganizationId();
-  const [generation, setGeneration] = useState(0);
+  const [listId, setListId] = useState(() => crypto.randomUUID());
   const [recording, setRecording] = useState<Recording>({ status: 'idle' });
   const running = useRef<AbortController | null>(null);
   const { items, error, hasMore, isLoading, isFetchingNext, retry, sentinelRef } =
     useInfiniteList<CheckRun>({
-      queryKey: ['checks', id, organizationId, generation],
+      queryKey: ['checks', id, organizationId, listId],
       fetchPage: (cursor, { signal }) => api.listChecks(organizationId, { cursor }, signal),
     });
 
@@ -109,7 +110,7 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
     } finally {
       onRecorded();
       if (!controller.signal.aborted) {
-        setGeneration((current) => current + 1);
+        setListId(crypto.randomUUID());
       }
     }
   }

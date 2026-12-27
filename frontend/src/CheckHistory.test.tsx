@@ -155,7 +155,11 @@ describe('the last recorded check', () => {
         checkpoint: { seq: 1200, hash: 'ab', anchored_at: '2026-12-27T00:00:00Z', matches: false },
       }),
     );
-    expect(await stripResult(/It failed\. The server did not say where/)).toBe('failed');
+    expect(
+      await stripResult(
+        /It failed: the events do not match the checkpoint anchored at event 1,200/,
+      ),
+    ).toBe('failed');
   });
 
   it('does not say never checked when the answer could not be read', async () => {
@@ -208,6 +212,18 @@ describe('the check history', () => {
     expect(bodies).toEqual([{ organization_id: SAMPLE_ORGANIZATION }, run, run]);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     await screen.findByText(/^Last checked .*It passed for events 1 to 1,200/);
+  });
+
+  it('shows the check just recorded when closed and opened again', async () => {
+    openEvents();
+    const first = await openHistory();
+    await within(first).findByText('Never checked on the record.');
+    fireEvent.click(within(first).getByRole('button', { name: 'Record a check' }));
+    await within(first).findByText(/It passed for events 1 to 1,200/);
+    fireEvent.click(within(first).getByRole('button', { name: 'Close' }));
+    const second = await openHistory();
+    expect(within(second).queryByText('Never checked on the record.')).toBeNull();
+    await within(second).findByText(/It passed for events 1 to 1,200/);
   });
 
   it('continues the same check after it stopped', async () => {
