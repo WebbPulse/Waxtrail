@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from webbpulse.e2e import E2EEnvironment
 
-pytest_plugins = ["webbpulse.e2e"]
+pytest_plugins = ["webbpulse.e2e", "webbpulse.e2e.page_budget"]
 
 DOCUMENT_ENVIRONMENT: Final = {
     "TESTING": "1",
