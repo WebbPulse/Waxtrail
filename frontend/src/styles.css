@@ -989,13 +989,15 @@ pre {
   text-align: center;
 }
 
+@media (40rem <= width < 64rem) {
+  .wt-events-page[data-open='true'] .wt-list-pane {
+    display: none;
+  }
+}
+
 @media (width < 64rem) {
   .wt-events-page[data-open='true'] {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .wt-events-page[data-open='true'] .wt-list-pane {
-    display: none;
   }
 
   .wt-detail-pane {
