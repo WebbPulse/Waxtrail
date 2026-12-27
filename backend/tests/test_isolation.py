@@ -4,7 +4,8 @@ Waxtrail's tenant is the bearer API key's, never a path parameter, so the kit's 
 every route as tenant B with tenant A's resource ids and checks that B is refused or learns
 nothing of A. Both tenants record events under the same organization id and the same
 idempotency key, so an organization or idempotency lookup that dropped the tenant would hand
-one tenant the other's stream. Every route is probed, apart from the two public status routes.
+one tenant the other's stream; each stream is also anchored in a checkpoint, so verification
+reads the checkpoint store too. Every route is probed, apart from the two public status routes.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 from fastapi.testclient import TestClient
+from webbpulse.dynamodb import Repository
 from webbpulse.e2e.isolation import (
     DEFAULT_ORG_PARAMS,
     PUBLIC_REASON,
@@ -30,16 +32,25 @@ from webbpulse.e2e.isolation import (
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint
 from webbpulse.tenancy.core import Org, new_org_id
 
-from waxtrail.db import repository
+from waxtrail.checkpoint_job import Checkpointer
+from waxtrail.db import TABLE, repository
+from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints
+from waxtrail.domains.events.verify_router import chain_verifier
+from waxtrail.keyring import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
+
+from .test_checkpoint_job import BUCKET, s3
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     from fastapi import FastAPI
     from mypy_boto3_dynamodb.service_resource import Table
+    from mypy_boto3_s3 import S3Client
     from webbpulse.e2e.isolation import IsolationReport, IsolationSeed, JsonValue, ProbeResponse, Requester
+
+__all__ = ["s3"]
 
 ADMIN_SCOPES: Final = ("org:manage", "events:write", "events:read")
 """The scopes of the key each tenant's principal presents."""
@@ -116,6 +127,15 @@ class SeedLog:
     by_tenant: dict[str, SeededTenant] = field(default_factory=dict)
 
 
+def events_repository() -> Repository:
+    """Build a repository over the event table.
+
+    Returns:
+        The repository.
+    """
+    return Repository(TABLE, prefix=get_settings().dynamodb_table_prefix)
+
+
 def key_store() -> DynamoApiKeyStore:
     """Return the store over the mocked `api-keys` table.
 
@@ -170,18 +190,23 @@ def text_markers(event: Mapping[str, JsonValue]) -> tuple[str, ...]:
 
 
 @pytest.fixture
-def waxtrail_app(aws_credentials: None, table: Table) -> FastAPI:
-    """Build the whole app over mocked AWS with every table in place.
+def waxtrail_app(aws_credentials: None, table: Table, s3: S3Client) -> FastAPI:
+    """Build the whole app over mocked AWS, verifying against the test checkpoint bucket.
 
     Args:
         aws_credentials: The package fixture that sets fake credentials and mocks AWS.
         table: The event table, created with every other table.
+        s3: The S3 client over the checkpoint bucket.
 
     Returns:
         The app.
     """
     _ = (aws_credentials, table)
-    return build_app()
+    app = build_app()
+    keyring = get_keyring()
+    verifier = ChainVerifier(events_repository(), keyring, S3Checkpoints(s3, BUCKET, keyring))
+    app.dependency_overrides[chain_verifier] = lambda: verifier
+    return app
 
 
 @pytest.fixture
@@ -271,11 +296,12 @@ def seed_log() -> SeedLog:
 
 
 @pytest.fixture
-def isolation_seed(seed_log: SeedLog) -> IsolationSeed:
-    """Record one event and mint one target key in a tenant, through the API.
+def isolation_seed(seed_log: SeedLog, s3: S3Client) -> IsolationSeed:
+    """Record one event, anchor its checkpoint and mint one target key in a tenant.
 
     Args:
         seed_log: Where each tenant's resources are kept for the owner controls.
+        s3: The S3 client over the checkpoint bucket.
 
     Returns:
         The seeding hook.
@@ -295,6 +321,9 @@ def isolation_seed(seed_log: SeedLog) -> IsolationSeed:
         assert ingested.status_code == 200, ingested.text
         result = _first_result(ingested.text)
         assert result["status"] == "created", result
+        anchored = Checkpointer(events_repository(), get_keyring(), s3, bucket=BUCKET).run()
+        assert anchored.anchored >= 1, anchored
+        assert anchored.failed == 0, anchored
         minted = tenant.requester.request(
             "POST", "/v1/api-keys", json={"name": "isolation-target", "scopes": ["events:read"]}
         )
@@ -392,6 +421,11 @@ def test_tenants_cannot_reach_each_others_data(
         events = listed["events"]
         assert isinstance(events, list)
         assert [event["id"] for event in events if isinstance(event, dict)] == [seeded.event_id]
+        verified = _json_object(tenant.requester.request("GET", "/v1/verify", params=ORGANIZATION_QUERY).text)
+        checkpoint = verified["checkpoint"]
+        assert verified["ok"] is True
+        assert isinstance(checkpoint, dict)
+        assert (checkpoint["seq"], checkpoint["matches"]) == (1, True)
         keys = _json_object(tenant.requester.request("GET", "/v1/api-keys").text)["items"]
         assert isinstance(keys, list)
         target = next(key for key in keys if isinstance(key, dict) and key["key_id"] == seeded.key_id)
