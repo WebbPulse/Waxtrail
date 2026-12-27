@@ -58,3 +58,6 @@ jobs:
       terraform-workspaces: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'Waxtrail' || 'Waxtrail-staging' }}
       terraform-timeout-minutes: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 45 || 20 }}
       gate-ssm-parameter: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/waxtrail-staging/access-gate/origin-verify' || '' }}
+      api-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'tyqlcxcbg9' || '' }}
+      access-log-group: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/aws/apigateway/waxtrail-staging-api' || '' }}
+      web-base-url: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'https://tyqlcxcbg9.execute-api.us-west-2.amazonaws.com' || '' }}
