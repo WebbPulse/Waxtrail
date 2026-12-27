@@ -24,11 +24,12 @@ cache and per-tenant locks.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import threading
 import time
 from functools import lru_cache
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, override
 
 import boto3
 from webbpulse.dynamodb import Repository
@@ -54,8 +55,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping, Sequence
     from datetime import datetime
 
-    from webbpulse.tenancy import KmsClient, ShredReceipt
+    from webbpulse.tenancy import KmsClient, ShredReceipt, WrappedKek
 
+
+_LOG: Final = logging.getLogger(__name__)
 
 PRODUCT: Final = "waxtrail"
 """The product bound into every encryption context."""
@@ -132,6 +135,37 @@ class LocalKms:
         """
         _ = KeyId
         return {"KeyId": LOCAL_CMK_ARN}
+
+
+class UnreadableTenantKeyError(RuntimeError):
+    """A tenant's stored KEK row lacks a field the shared keyring's format requires."""
+
+
+class WaxtrailKekStore(DynamoKekStore):
+    """The shared key store, failing by name on a KEK row in another format."""
+
+    @override
+    async def get(self, org_id: OrgId, version: int | None = None) -> WrappedKek | None:
+        """Read a tenant's KEK as the shared store does.
+
+        Args:
+            org_id: The tenant.
+            version: The version, or `None` for the latest.
+
+        Returns:
+            The wrapped KEK, or `None` when the tenant has no such version.
+
+        Raises:
+            OrgShredded: When `version` is `None` and the tenant has been shredded.
+            UnreadableTenantKeyError: When the stored row lacks a required field, such as one
+                written before the shared keyring.
+        """
+        try:
+            return await super().get(org_id, version)
+        except KeyError as error:
+            msg = f"The KEK row of tenant {org_id} is not in the shared keyring's format: it has no {error} field."
+            _LOG.exception(msg)
+            raise UnreadableTenantKeyError(msg) from error
 
 
 class _LoopThread:
@@ -463,7 +497,7 @@ def build_keyring(settings: Settings) -> SealingKeyring:
     Raises:
         RuntimeError: When a deployed environment has no KMS key configured.
     """
-    store = DynamoKekStore(
+    store = WaxtrailKekStore(
         Repository(
             KEYS_TABLE.logical_name,
             prefix=settings.dynamodb_table_prefix,
