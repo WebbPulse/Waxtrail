@@ -26,6 +26,7 @@ from webbpulse.e2e.isolation import (
     IsolationCase,
     IsolationOrg,
     IsolationSeeding,
+    SeededResource,
     Tenant,
     assert_isolated,
     fastapi_routes,
@@ -63,7 +64,6 @@ if TYPE_CHECKING:
         JsonValue,
         ProbeResponse,
         Requester,
-        SeededResource,
     )
 
     from waxtrail.root_job import KmsRootSigner
@@ -81,6 +81,9 @@ SHARED_IDEMPOTENCY_KEY: Final = "isolation-seed"
 
 PROOF_PATH: Final = "/v1/streams/{organization_id}/proof"
 """The route that serves a stream's inclusion proof."""
+
+EVENT_PATH: Final = "/v1/events/{seq}"
+"""The route that serves one event by its sequence."""
 
 FIRST_ROOT_DAY: Final = date(2026, 12, 9)
 """The day of the first tenant's daily root; each later tenant's root is one day on."""
@@ -415,13 +418,13 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
 
 @pytest.fixture
 def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
-    """Send the organization both tenants share, or the owner's root day, to the routes that require one.
+    """Send the routes that require one an organization, an event sequence or a root day.
 
     Args:
         seed_log: Each tenant's seeded resources, which name its root day.
 
     Returns:
-        The cases for the event list, verify and proof routes.
+        The cases for the event list, single event, verify and proof routes.
     """
 
     def root_day(seeded: SeededResource) -> Mapping[str, str]:
@@ -439,6 +442,14 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
 
     return (
         IsolationCase(method="GET", path=PROOF_PATH, query=root_day, owner_statuses=frozenset({200})),
+        IsolationCase(
+            method="GET",
+            path=EVENT_PATH,
+            seed=lambda _: SeededResource(path_params={"seq": "1"}),
+            query=lambda seeded: {"organization_id": seeded.path_params["organization_id"]},
+            denied=frozenset({404}),
+            owner_statuses=frozenset({200}),
+        ),
         IsolationCase(method="GET", path="/v1/events", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
     )
