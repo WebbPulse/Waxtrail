@@ -86,10 +86,7 @@ module "daily_root_lambda" {
   memory_size   = 512
   timeout       = 900
 
-  code = {
-    s3_bucket = local.lambda_artifact_bucket_name
-    s3_key    = var.bootstrap_artifact_s3_key
-  }
+  bootstrap_package = local.lambda_bootstrap_package
 
   environment_variables = {
     ENVIRONMENT           = var.environment
@@ -99,8 +96,6 @@ module "daily_root_lambda" {
     CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
     ROOT_SIGNING_KEY_ID   = aws_kms_key.root_signing.arn
   }
-
-  reserved_concurrent_executions = 1
 
   log_retention_days    = 7
   log_format            = "JSON"

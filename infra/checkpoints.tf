@@ -194,10 +194,7 @@ module "checkpoint_lambda" {
   memory_size   = 512
   timeout       = 300
 
-  code = {
-    s3_bucket = local.lambda_artifact_bucket_name
-    s3_key    = var.bootstrap_artifact_s3_key
-  }
+  bootstrap_package = local.lambda_bootstrap_package
 
   environment_variables = {
     ENVIRONMENT           = var.environment
@@ -206,8 +203,6 @@ module "checkpoint_lambda" {
     TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
     CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
   }
-
-  reserved_concurrent_executions = 1
 
   log_retention_days    = 7
   log_format            = "JSON"
