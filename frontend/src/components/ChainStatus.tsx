@@ -16,6 +16,7 @@ import { Mark } from '../viewer/Mark';
 import { Seal } from '../viewer/Seal';
 import { CheckHistory } from './CheckHistory';
 import { describeCheck } from './check-runs';
+import { DayProofDialog } from './DayProofDialog';
 
 /** What walking the whole chain found. */
 interface Walk {
@@ -156,6 +157,7 @@ export function ChainStatus({ zone }: ChainStatusProps) {
     { queryKey: ['last-check', id, organizationId] },
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [proofOpen, setProofOpen] = useState(false);
 
   useEffect(
     () => () => {
@@ -267,6 +269,15 @@ export function ChainStatus({ zone }: ChainStatusProps) {
             Check history
           </Button>
           <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setProofOpen(true);
+            }}
+          >
+            Daily proof
+          </Button>
+          <Button
             variant="outline"
             size="sm"
             loading={check.status === 'running'}
@@ -277,6 +288,14 @@ export function ChainStatus({ zone }: ChainStatusProps) {
             Verify whole chain
           </Button>
         </div>
+      ) : null}
+      {proofOpen ? (
+        <DayProofDialog
+          zone={zone}
+          onClose={() => {
+            setProofOpen(false);
+          }}
+        />
       ) : null}
       {historyOpen ? (
         <CheckHistory
