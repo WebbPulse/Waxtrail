@@ -9,7 +9,7 @@ from waxtrail.lambda_api import API, build
 
 
 def test_entrypoint_builds_every_route() -> None:
-    """The deployed build carries the root, health, ingest, verify, export, API key, identity and workload routes."""
+    """The deployed build carries the root, health, ingest, verify, export, API key, workload and sign-in routes."""
     paths = set(build().openapi()["paths"])
 
     assert paths == {
@@ -30,6 +30,18 @@ def test_entrypoint_builds_every_route() -> None:
         "/v1/api-keys",
         "/v1/api-keys/{key_id}",
         "/v1/api-keys/{key_id}/rotate",
+        "/v1/identity/login",
+        "/v1/identity/logout",
+        "/v1/identity/logout-all",
+        "/v1/identity/oauth/providers",
+        "/v1/identity/passkeys/availability",
+        "/v1/identity/password",
+        "/v1/identity/refresh",
+        "/v1/identity/register",
+        "/v1/identity/sessions",
+        "/v1/identity/sessions/revoke-others",
+        "/v1/identity/sessions/{family_id}",
+        "/v1/identity/step-up",
     }
 
 

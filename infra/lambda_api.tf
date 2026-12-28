@@ -140,6 +140,7 @@ module "api_lambda" {
       EXPORT_FUNCTION_NAME  = module.export_lambda.function_name
     },
     local.workload_audience == null ? {} : { WORKLOAD_AUDIENCE = local.workload_audience },
+    local.identity_api_environment,
   )
 
   api_role = {
