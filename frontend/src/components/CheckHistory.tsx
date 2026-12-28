@@ -162,7 +162,11 @@ export function CheckHistory({ zone, onRecorded, onClose }: CheckHistoryProps) {
                 {result === 'unchecked' ? 'Started' : 'Ended'} {when}
               </span>
               <span>{finding}</span>
-              <span className="wt-check-note">Asked for with key {run.key_id}</span>
+              <span className="wt-check-note">
+                {run.key_id.startsWith('user:')
+                  ? 'Asked for by a signed-in account'
+                  : `Asked for with key ${run.key_id}`}
+              </span>
               {run.status === 'unfinished' &&
               run.key_id === identity.key_id &&
               recording.status !== 'running' ? (

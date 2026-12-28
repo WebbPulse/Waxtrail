@@ -55,14 +55,16 @@ interface KeyStepProps {
 }
 
 /**
- * Asks for a key that may send events, creating one if the reader's key can.
+ * Asks for a key that may send events, creating one if the reader can. An account
+ * that manages keys may grant any scope; a key only those it holds.
  *
  * @param props - The key created so far and the handler.
  * @returns The step.
  */
 function KeyStep({ minted, onCreate }: KeyStepProps) {
-  const { identity } = useSession();
-  const canCreate = canManageKeys(identity) && identity.scopes.includes(INGEST_SCOPE);
+  const { account, identity } = useSession();
+  const canCreate =
+    canManageKeys(identity) && (account !== null || identity.scopes.includes(INGEST_SCOPE));
   return (
     <li>
       <h3>Put an ingest key in your terminal</h3>
@@ -78,8 +80,8 @@ function KeyStep({ minted, onCreate }: KeyStepProps) {
         </>
       ) : (
         <p>
-          Use a key that holds <code>events:write</code>. The key you signed in with cannot create
-          one.
+          Use a key that holds <code>events:write</code>.{' '}
+          {account ? 'Your account' : 'The key you signed in with'} cannot create one.
         </p>
       )}
       <p>The command asks for the key without showing it or saving it in your shell history.</p>

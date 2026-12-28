@@ -1,5 +1,6 @@
 /**
- * The signed-in session: one API key and what it can read, held in memory only.
+ * The signed-in session: an account or one API key, and what it can
+ * read. Its key or token is held in memory only.
  */
 
 import { createContext, useContext } from 'react';
@@ -10,15 +11,17 @@ import type { Identity, WaxtrailApi } from './api/waxtrail';
 export interface Session {
   /** Tells one sign-in from the next, so nothing cached crosses between keys. */
   id: string;
-  /** Who the key is and what it can read. */
+  /** The signed-in account, or null when an API key opened the session. */
+  account: { email: string | null } | null;
+  /** Who is signed in and what they can read. */
   identity: Identity;
   /** Reads the identity again, for an organization that is newer than the sign-in. */
   refreshIdentity: () => Promise<void>;
-  /** The API, carrying the session's key. */
+  /** The API, carrying the session's key or token. */
   api: WaxtrailApi;
   /** Tells whether a listed key's visible prefix starts the session's own key. */
   isOwnPrefix: (prefix: string) => boolean;
-  /** Forgets the key. */
+  /** Forgets the key, or signs the account out. */
   signOut: () => void;
 }
 

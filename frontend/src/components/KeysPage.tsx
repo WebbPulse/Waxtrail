@@ -105,7 +105,7 @@ function KeyRow({ apiKey, isOwn, status, zone, onChange }: KeyRowProps) {
  * @returns The page.
  */
 export function KeysPage() {
-  const { api, id, isOwnPrefix } = useSession();
+  const { account, api, id, isOwnPrefix } = useSession();
   const [zone] = useTimeZoneChoice();
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const queryKey = ['keys', id];
@@ -154,8 +154,12 @@ export function KeysPage() {
       </header>
       {refused ? (
         <EmptyState
-          title="This key cannot manage API keys"
-          message="Sign in with a key that has the org:manage scope to see and change keys."
+          title={`${account ? 'Your account' : 'This key'} cannot manage API keys`}
+          message={
+            account
+              ? 'Ask an owner of your organization for a role that can.'
+              : 'Sign in with a key that has the org:manage scope to see and change keys.'
+          }
         />
       ) : (
         <>
