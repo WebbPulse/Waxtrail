@@ -276,7 +276,7 @@ def test_a_destination_is_created_with_a_secret_shown_once(
     [event] = [event for event in key_events(table, TENANT_A) if "webhook" in event["action"]]
     assert event["action"] == "waxtrail.webhook_destination.created"
     assert event["target"]["id"] == created["destination_id"]
-    assert "hooks.example.com" in json.dumps(event, default=str)
+    assert event["payload"] == {"host": "hooks.example.com"}
     assert "query-text" not in json.dumps(event, default=str)
 
 
