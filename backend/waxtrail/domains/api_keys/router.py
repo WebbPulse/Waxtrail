@@ -4,10 +4,12 @@ The caller is a Waxtrail API key, and the tenant is always that key's own: no ro
 tenant id. Managing keys needs `org:manage`, the shared tenancy permission the `owner` and
 `admin` roles hold, and a minted key may carry only scopes its minter already holds. Each
 create, rotate and revoke is first recorded as an audit event in the tenant's stream, and the
-key is written or revoked only once that event is stored. Revoking a key also revokes every
-live key it minted and removes the workload identities they registered, so a leaked admin key
-leaves no way in behind. The key is closed before that, so it can create nothing more while
-its revocation runs, and what it left is looked for once more after it is revoked.
+key is written or revoked only once that event is stored.
+
+Revoking a key also revokes every live key it minted, and removes the workload identities they
+registered and the webhook destinations they created, so a leaked admin key leaves no way in
+and no copy of the events going out. The key is closed before that, so it can create nothing
+more while its revocation runs, and what it left is looked for once more after it is revoked.
 
 A revocation is the one change that goes ahead unrecorded, and only when the tenant's
 encryption key can never seal the event: a leaked key must always be revocable. The missing
@@ -26,17 +28,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 from webbpulse.identity.api_key_routes import ApiKeyPrincipal
 from webbpulse.identity.api_key_routes import router as api_key_router
-from webbpulse.metrics import emit
 from webbpulse.tenancy import OrgShredded
 
 from waxtrail.domains.api_keys.audit import record_key_event
 from waxtrail.domains.api_keys.lineage import descended_from, minted_by
 from waxtrail.domains.events.auth import Principal, api_key_store, authenticate, workload_store
 from waxtrail.domains.events.router import event_store
+from waxtrail.domains.webhooks.changes import destination_changes, destination_store
 from waxtrail.domains.workloads.changes import remove, require_open
-from waxtrail.metrics import METRIC_NAMESPACE, UNRECORDED_METRIC
-from waxtrail.sealing import UnreadableTenantKeyError
-from waxtrail.settings import get_settings
+from waxtrail.metrics import emit_unrecorded
+from waxtrail.sealing import UnreadableTenantKeyError, get_keyring
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -120,23 +121,14 @@ async def append_revocation(change: ApiKeyEvent) -> None:
             change.principal.created_by,
             type(error).__name__,
         )
-        emit(
-            namespace=METRIC_NAMESPACE,
-            metrics={UNRECORDED_METRIC: 1},
-            dimensions={"Environment": get_settings().environment},
-            properties={
-                "tenant_id": change.tenant_id,
-                "key_id": change.record.revoke_handle,
-                "reason": type(error).__name__,
-            },
-        )
+        emit_unrecorded(error, {"tenant_id": change.tenant_id, "key_id": change.record.revoke_handle})
 
 
-async def remove_identities(change: ApiKeyEvent, keys: Sequence[ApiKeyRecord]) -> None:
-    """Close a revoked key and its descendants, then remove the workload identities they registered.
+async def remove_creations(change: ApiKeyEvent, keys: Sequence[ApiKeyRecord]) -> None:
+    """Close a revoked key and its descendants, then remove the identities and webhook destinations they made.
 
-    Closing comes first, so no identity can be registered after they are listed. Expired
-    descendants count too: an identity outlives the key that registered it.
+    Closing comes first, so nothing can be created after they are listed. Expired descendants
+    count too: an identity or a destination outlives the key that made it.
 
     Args:
         change: The revocation about to be made.
@@ -155,10 +147,13 @@ async def remove_identities(change: ApiKeyEvent, keys: Sequence[ApiKeyRecord]) -
         await run_in_threadpool(
             partial(remove, workloads, event_store(), identity, actor_id=caller_id or change.principal.user_id)
         )
+    changes = destination_changes(destination_store(), workloads, event_store(), get_keyring())
+    for destination in await run_in_threadpool(changes.destinations.created_by, change.tenant_id, key_ids):
+        await run_in_threadpool(partial(changes.remove, destination, actor_id=caller_id or change.principal.user_id))
 
 
 async def revoke_descendants(change: ApiKeyEvent) -> None:
-    """Revoke everything a revoked key leaves behind: the identities and the keys it created.
+    """Revoke everything a revoked key leaves behind: the identities, destinations and keys it created.
 
     Args:
         change: The revocation.
@@ -168,7 +163,7 @@ async def revoke_descendants(change: ApiKeyEvent) -> None:
     """
     store = api_key_store()
     keys = await run_in_threadpool(store.list_for_tenant, change.tenant_id)
-    await remove_identities(change, keys)
+    await remove_creations(change, keys)
     for minted in minted_by(change.record, keys, caller_id=change.principal.created_by, now=datetime.now(UTC)):
         await append_revocation(replace(change, record=minted))
         await run_in_threadpool(store.revoke, minted.key_hash)

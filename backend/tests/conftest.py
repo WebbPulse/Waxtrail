@@ -51,6 +51,7 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "EXPORT_BUCKET",
         "EXPORT_FUNCTION_NAME",
         "WORKLOAD_AUDIENCE",
+        "WEBHOOK_QUEUE_URL",
     ):
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()

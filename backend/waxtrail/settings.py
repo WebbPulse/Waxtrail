@@ -34,6 +34,8 @@ class Settings(BaseServiceSettings):
         token_rate_limit: How many token exchanges one address may attempt per window.
         token_rate_window_seconds: The length of the token exchange rate limit window.
         export_url_seconds: How long an export's download URL works for.
+        webhook_queue_url: The queue that holds each event still to be sent to a webhook
+            destination, set on the two webhook workers only.
     """
 
     dynamodb_table_prefix: str = "waxtrail-local"
@@ -53,6 +55,7 @@ class Settings(BaseServiceSettings):
     token_rate_limit: int = Field(default=60, ge=1)
     token_rate_window_seconds: int = Field(default=60, ge=1)
     export_url_seconds: int = Field(default=900, ge=1, le=3600)
+    webhook_queue_url: str | None = None
 
 
 @lru_cache(maxsize=1)

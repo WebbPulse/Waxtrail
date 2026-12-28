@@ -94,6 +94,17 @@ def _workloads_routers() -> Sequence[APIRouter]:
     return [router]
 
 
+def _webhooks_routers() -> Sequence[APIRouter]:
+    """Import and return the webhooks domain's routers.
+
+    Returns:
+        The webhooks domain's routers.
+    """
+    from waxtrail.domains.webhooks.router import router  # noqa: PLC0415
+
+    return [router]
+
+
 DOMAINS: Final = composition.DomainRegistry(
     [
         composition.Domain(
@@ -137,6 +148,13 @@ DOMAINS: Final = composition.DomainRegistry(
             load_routers=_workloads_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
             repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
+        ),
+        composition.Domain(
+            name="webhooks",
+            title="Waxtrail webhooks",
+            load_routers=_webhooks_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main", "api-keys", "tenant-keys"),
         ),
     ]
 )

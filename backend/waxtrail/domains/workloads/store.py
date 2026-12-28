@@ -199,7 +199,7 @@ class WorkloadStore:
         absent = Attr("PK").not_exists()
         actions = [
             self._repo.put_action(_identity_item(identity), condition=absent),
-            self._repo.condition_check(_closed_key(identity.tenant_id, identity.created_by), condition=absent),
+            self._repo.condition_check(closed_key(identity.tenant_id, identity.created_by), condition=absent),
         ]
         try:
             retry_transaction(lambda: self._repo.transact_write(actions))
@@ -216,7 +216,7 @@ class WorkloadStore:
             key_id: The id of the key.
             now: The current time.
         """
-        self._repo.put({**_closed_key(tenant_id, key_id), TTL_ATTRIBUTE: int((now + REMOVED_RETENTION).timestamp())})
+        self._repo.put({**closed_key(tenant_id, key_id), TTL_ATTRIBUTE: int((now + REMOVED_RETENTION).timestamp())})
 
     def is_closed(self, tenant_id: str, key_id: str) -> bool:
         """Tell whether an API key's revocation has begun.
@@ -228,7 +228,7 @@ class WorkloadStore:
         Returns:
             True when the key was closed.
         """
-        return self._repo.get(_closed_key(tenant_id, key_id), consistent=True) is not None
+        return self._repo.get(closed_key(tenant_id, key_id), consistent=True) is not None
 
     def find(self, identity_id: str) -> WorkloadIdentity | None:
         """Read a live identity by its id alone.
@@ -340,7 +340,7 @@ def _identity_key(identity_id: str) -> Item:
     return {"PK": f"{TENANT_PREFIX}{tenant_id}", "SK": f"{IDENTITY_PREFIX}{identity_id}"}
 
 
-def _closed_key(tenant_id: str, key_id: str) -> Item:
+def closed_key(tenant_id: str, key_id: str) -> Item:
     """Build the key of the mark on an API key being revoked.
 
     Args:
