@@ -6,7 +6,8 @@ nothing of A. Both tenants record events under the same organization id and the 
 idempotency key, so an organization or idempotency lookup that dropped the tenant would hand
 one tenant the other's stream; each stream is also anchored in a checkpoint, so verification
 reads the checkpoint store too. Each tenant also anchors a stream of its own in a signed daily
-root, whose proof only that tenant may read. Every route is probed, apart from the two public status routes.
+root, whose proof only that tenant may read. Sessions belong to people, so no API key, not even
+the owner's, ends one. Every route is probed, apart from the two public status routes.
 """
 
 from __future__ import annotations
@@ -231,18 +232,19 @@ def text_markers(event: Mapping[str, JsonValue]) -> tuple[str, ...]:
 
 
 @pytest.fixture
-def waxtrail_app(aws_credentials: None, table: Table, s3: S3Client) -> FastAPI:
+def waxtrail_app(aws_credentials: None, table: Table, identity_tables: None, s3: S3Client) -> FastAPI:
     """Build the whole app over mocked AWS, verifying against the test checkpoint bucket.
 
     Args:
         aws_credentials: The package fixture that sets fake credentials and mocks AWS.
         table: The event table, created with every other table.
+        identity_tables: The issuer's tables.
         s3: The S3 client over the checkpoint bucket.
 
     Returns:
         The app.
     """
-    _ = (aws_credentials, table)
+    _ = (aws_credentials, table, identity_tables)
     app = build_app()
     keyring = get_keyring()
     verifier = ChainVerifier(events_repository(), keyring, S3Checkpoints(s3, BUCKET, keyring))
@@ -466,6 +468,12 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
         IsolationCase(method="GET", path="/v1/facets", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify-runs", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(
+            method="DELETE",
+            path="/v1/identity/sessions/{family_id}",
+            seed=lambda _: SeededResource(path_params={"family_id": "any-session"}),
+            owner_statuses=frozenset({401}),
+        ),
     )
 
 
