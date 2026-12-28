@@ -15,7 +15,7 @@ export DYNAMODB_ENDPOINT_URL=http://localhost:8001 AWS_ACCESS_KEY_ID=local AWS_S
 uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --prefix waxtrail-local --region us-west-2
 uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
-uv run python -m scripts.api_reference         # after changing a public route or model
+ENVIRONMENT=local uv run python -m scripts.api_reference  # after changing a public route or model
 ```
 
 The last command writes `frontend/public/openapi.json`, which the console shows
@@ -100,8 +100,16 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `/v1/identity/*` (the shared `webbpulse.identity` issuer in
   `domains/identity/issuer.py`: password sign-in, refresh, sign-out and sessions for
   console users. Registration, passkeys and TOTP are off, the refresh cookie is
-  host-only on that path, and no other route accepts its tokens yet. Staging alone
+  host-only on that path. Staging alone
   serves `/v1/identity/e2e/users`, which creates the user the e2e run signs in as).
+  Every route above that takes an API key, except `POST /v1/events`, also takes a
+  signed-in person's access token (`domains/identity/membership.py`): their one tenant
+  and role are read from the org tables with consistent reads on each request, so
+  removing a member ends access at once. Owners and admins get `events:read` and
+  `org:manage`, members and viewers `events:read`, billing nothing; a suspended tenant
+  is read-only. Nobody signed in may record events, though an owner or admin may give
+  `events:write` to a key or workload identity. The audit trail names them as actor
+  kind `user` by id alone.
   API Gateway uses explicit route keys
   (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
   `$default`
@@ -117,7 +125,9 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   put once when new), verification run `V#<tenant>#<org>`/`<run id>` with a 400-day
   TTL (`domains/events/verify_runs.py`).
   `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
-  and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
+  `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table, and
+  `waxtrail-<env>-org-directory` and `waxtrail-<env>-org-members` the
+  `webbpulse.tenancy` org tables, which the API role may only read
 - **Append-only chain**: events are never updated or deleted; no role holds
   `UpdateItem` on the main table, and the only `DeleteItem` is the checkpoint
   role's, limited by `dynamodb:LeadingKeys` to `D#*` (`infra/tests`). Each

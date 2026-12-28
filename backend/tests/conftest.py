@@ -11,6 +11,7 @@ from webbpulse.identity.glue import create_identity_tables
 
 from waxtrail.db import TABLES
 from waxtrail.domains.events.facets import reset_remembered_facets
+from waxtrail.domains.identity.membership import token_service
 from waxtrail.domains.workloads.exchange import aws_verifier, oidc_verifier
 from waxtrail.sealing import reset_keyring_cache
 from waxtrail.settings import get_settings, reset_settings_cache
@@ -60,12 +61,14 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_remembered_facets()
     aws_verifier.cache_clear()
     oidc_verifier.cache_clear()
+    token_service.cache_clear()
     yield
     reset_settings_cache()
     reset_keyring_cache()
     reset_remembered_facets()
     aws_verifier.cache_clear()
     oidc_verifier.cache_clear()
+    token_service.cache_clear()
 
 
 @pytest.fixture

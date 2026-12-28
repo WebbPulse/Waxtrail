@@ -1,9 +1,11 @@
-"""Tenant-scoped bearer authentication: an API key or a short-lived workload token.
+"""Tenant-scoped bearer authentication: an API key, a short-lived workload token or a person's session.
 
 A bearer API key from `webbpulse.identity.api_keys` names exactly one tenant, and that
 tenant is the only one the request can touch: the tenant id comes from the key, never from
 the body. A workload token resolves to the same `Principal`, through the identity it was
-issued for, so removing the identity ends the token.
+issued for, so removing the identity ends the token. A signed-in person resolves to the same
+`Principal` through their membership, which `waxtrail.domains.identity.membership` reads on
+every request.
 """
 
 from __future__ import annotations
@@ -13,11 +15,12 @@ from datetime import UTC, datetime
 from typing import Annotated, Final
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials  # noqa: TC002
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, verify
 from webbpulse.messages import forbidden, unauthenticated
 
 from waxtrail.db import repository
+from waxtrail.domains.identity.membership import Member, bearer, is_session_token, session_member
 from waxtrail.domains.workloads.store import WorkloadStore, is_token
 from waxtrail.settings import get_settings
 
@@ -28,9 +31,13 @@ READ_SCOPE: Final = "events:read"
 """The scope a key needs to read or verify events."""
 
 MANAGE_SCOPE: Final = "org:manage"
-"""The scope a key needs to manage its tenant's workload identities. No token carries it."""
+"""The scope a key needs to manage its tenant's workload identities. No workload token carries it."""
 
-_bearer = HTTPBearer(auto_error=False, description="A Waxtrail API key or workload token.")
+GRANTABLE_SCOPES: Final = frozenset({READ_SCOPE, WRITE_SCOPE, MANAGE_SCOPE})
+"""The scopes an API key may carry."""
+
+PERSON_PREFIX: Final = "user:"
+"""What marks a `Principal.key_id` as a person's user id instead of a credential's."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,15 +46,19 @@ class Principal:
 
     Attributes:
         tenant_id: The tenant the credential belongs to.
-        key_id: The API key's revoke handle, or the workload identity's id.
-        name: The credential's display name, empty when it was minted without one.
-        scopes: The scopes the credential carries.
+        key_id: The API key's revoke handle, the workload identity's id, or `user:` and a
+            person's user id.
+        name: The credential's display name, empty when it has none.
+        scopes: What the caller may do.
+        grantable: The scopes the caller may give a key or workload identity it creates. A
+            machine may give only its own; a person who manages keys may give any.
     """
 
     tenant_id: str
     key_id: str
     name: str
     scopes: frozenset[str]
+    grantable: frozenset[str]
 
 
 def api_key_store() -> DynamoApiKeyStore:
@@ -89,6 +100,7 @@ def _principal(credential: str, keys: DynamoApiKeyStore, workloads: WorkloadStor
                 key_id=identity.identity_id,
                 name=identity.name,
                 scopes=frozenset(identity.scopes),
+                grantable=frozenset(identity.scopes),
             )
         )
     record = verify(credential, keys)
@@ -100,21 +112,46 @@ def _principal(credential: str, keys: DynamoApiKeyStore, workloads: WorkloadStor
             key_id=record.revoke_handle,
             name=record.name,
             scopes=frozenset(record.scopes),
+            grantable=frozenset(record.scopes),
         )
     )
 
 
+def _person(member: Member) -> Principal:
+    """Give a signed-in person the scopes their role allows.
+
+    Nobody writes events as a person: evidence comes from the machines a tenant trusts.
+
+    Args:
+        member: The person in their tenant.
+
+    Returns:
+        The caller.
+    """
+    allowed = {READ_SCOPE: "data:read", MANAGE_SCOPE: "org:manage"}
+    scopes = frozenset(scope for scope, permission in allowed.items() if permission in member.permissions)
+    return Principal(
+        tenant_id=member.tenant_id,
+        key_id=f"{PERSON_PREFIX}{member.user_id}",
+        name="",
+        scopes=scopes,
+        grantable=GRANTABLE_SCOPES if MANAGE_SCOPE in scopes else scopes,
+    )
+
+
 def authenticate(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     store: Annotated[DynamoApiKeyStore, Depends(api_key_store)],
     workloads: Annotated[WorkloadStore, Depends(workload_store)],
+    member: Annotated[Member | None, Depends(session_member)],
 ) -> Principal:
-    """Resolve the bearer API key or workload token to its tenant.
+    """Resolve the bearer API key, workload token or session to its tenant.
 
     Args:
         credentials: The `Authorization: Bearer` credentials, if any.
         store: The API key store.
         workloads: The workload store.
+        member: The signed-in person, when the credential is a valid session token.
 
     Returns:
         The caller's principal.
@@ -122,7 +159,9 @@ def authenticate(
     Raises:
         HTTPException: 401 when the credential is missing, unknown, revoked or expired.
     """
-    principal = None if credentials is None else _principal(credentials.credentials, store, workloads)
+    principal = None if member is None else _person(member)
+    if credentials is not None and not is_session_token(credentials.credentials):
+        principal = _principal(credentials.credentials, store, workloads)
     if principal is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
