@@ -56,9 +56,10 @@ def _identity_routers() -> Sequence[APIRouter]:
     Returns:
         The identity domain's routers.
     """
+    from waxtrail.domains.identity.issuer import build_issuer_routers  # noqa: PLC0415
     from waxtrail.domains.identity.router import router  # noqa: PLC0415
 
-    return [router]
+    return [router, *build_issuer_routers(get_settings())]
 
 
 def _exports_routers() -> Sequence[APIRouter]:

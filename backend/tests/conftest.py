@@ -5,8 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
+from webbpulse.identity.glue import create_identity_tables
+from webbpulse.ratelimit import RateLimiter
 
 from waxtrail.db import TABLES
 from waxtrail.domains.events.facets import reset_remembered_facets
@@ -52,6 +55,7 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "EXPORT_FUNCTION_NAME",
         "WORKLOAD_AUDIENCE",
         "WEBHOOK_QUEUE_URL",
+        "IDENTITY_ISSUER",
     ):
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()
@@ -68,6 +72,17 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
+def unreachable_rate_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every count in the `rate-limits` table fails."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        """Fail as DynamoDB does when it cannot be reached."""
+        raise EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+
+    monkeypatch.setattr(RateLimiter, "update", fail)
+
+
+@pytest.fixture
 def table(dynamodb_resource: DynamoDBServiceResource) -> Table:
     """Create every table in the package's mocked AWS and return the event table.
 
@@ -80,6 +95,16 @@ def table(dynamodb_resource: DynamoDBServiceResource) -> Table:
     prefix = get_settings().dynamodb_table_prefix
     create_tables(dynamodb_resource.meta.client, TABLES, prefix, wait=False, allow_aws=True)
     return dynamodb_resource.Table(TABLES[0].table_name(prefix))
+
+
+@pytest.fixture
+def identity_tables(dynamodb_resource: DynamoDBServiceResource) -> None:
+    """Create the issuer's tables and the users table in the package's mocked AWS.
+
+    Args:
+        dynamodb_resource: The mocked DynamoDB service resource.
+    """
+    create_identity_tables(dynamodb_resource.meta.client, get_settings().dynamodb_table_prefix)
 
 
 @pytest.fixture

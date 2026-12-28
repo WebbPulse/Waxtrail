@@ -12,16 +12,29 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from webbpulse.e2e.isolation import fastapi_routes
+from webbpulse.identity.users import USERS_TABLE_SPEC
+from webbpulse.ratelimit import FAILED_CLOSED_METRIC, FAILED_OPEN_METRIC
 
 from waxtrail.db import MAIN_TABLE
+from waxtrail.domains.events.router import rate_limiter
 from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
+from waxtrail.domains.events.verify_runs_router import verify_run_limiter
+from waxtrail.domains.exports.router import export_limiter
+from waxtrail.domains.workloads.router import token_limiter
 from waxtrail.webhook_delivery_job import MAX_ATTEMPTS
+from waxtrail.wiring import build_app
 
 INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
 
 DYNAMODB_TF: Final = INFRA / "dynamodb.tf"
 
 CHECKPOINTS_TF: Final = INFRA / "checkpoints.tf"
+
+IDENTITY_TF: Final = INFRA / "identity.tf"
+
+ISSUER_HEALTH: Final = "GET /v1/identity/health"
+"""The issuer's own health route, which nothing calls because `GET /health` covers the function."""
 
 _STRING: Final = re.compile(r'"([^"]*)"')
 
@@ -199,6 +212,41 @@ def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:
     assert _field(head, "ttl_attribute") == MAIN_TABLE.ttl_attribute
 
 
+def test_the_users_table_matches_the_issuers_spec() -> None:
+    """The users table has the key and the email index the issuer looks people up by."""
+    users = _block(IDENTITY_TF.read_text(), USERS_TABLE_SPEC.logical_name, "{", "}")
+    head, indexes = users.split("global_secondary_indexes", maxsplit=1)
+    (index,) = USERS_TABLE_SPEC.gsis
+
+    assert _field(head, "hash_key") == USERS_TABLE_SPEC.partition_key.name
+    assert re.findall(r'name\s*=\s*"([^"]+)",\s*hash_key\s*=\s*"([^"]+)"', indexes) == [
+        (index.name, index.hash_key.name)
+    ]
+
+
+@pytest.mark.usefixtures("aws_credentials")
+def test_the_gateway_routes_every_sign_in_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each environment routes exactly what its issuer serves, so nothing answers 404 at the gateway."""
+    text = IDENTITY_TF.read_text()
+    public = set(_STRING.findall(_block(text, "identity_public_routes", "[", "]")))
+    staging_only = set(_STRING.findall(_block(text, "identity_ephemeral_user_routes", "[", "]")))
+
+    def served() -> set[str]:
+        """List the sign-in routes the app serves.
+
+        Returns:
+            The routes, each as its API Gateway route key.
+        """
+        return {f"{method} {path}" for method, path in fastapi_routes(build_app()) if path.startswith("/v1/identity/")}
+
+    production = served()
+    monkeypatch.setenv("IDENTITY_EPHEMERAL_USERS_ENABLED", "true")
+    staging = served()
+
+    assert production - {ISSUER_HEALTH} == public
+    assert staging - production - {"POST /v1/identity/e2e/users/sweep"} >= staging_only
+
+
 def test_the_checkpoint_role_may_delete_exactly_dirty_marks() -> None:
     """The checkpoint role's DeleteItem LeadingKeys pattern matches dirty marks, not streams or idempotency keys."""
     patterns = _STRING.findall(_block(CHECKPOINTS_TF.read_text(), "dirty_mark_key_patterns", "[", "]"))
@@ -241,3 +289,18 @@ def test_the_queue_gives_up_after_the_last_scheduled_attempt() -> None:
     declared = re.search(r"webhook_delivery_max_receive_count = (\d+)", source)
     assert declared is not None
     assert int(declared[1]) == MAX_ATTEMPTS
+
+
+def test_every_rate_limiter_has_an_alarm_on_the_metric_it_emits() -> None:
+    """Each limiter's failures alarm under its namespace, open or closed as the code decides."""
+    source = (INFRA / "lambda_api.tf").read_text(encoding="utf-8")
+    start = source.index("rate_limit_failure_metrics = {")
+    block = _balanced(source, source.index("{", start), "{", "}")
+    alarmed = dict(re.findall(r'([\w-]+)\s*=\s*"(\w+)"', block))
+    limiters = [rate_limiter(), export_limiter(), verify_run_limiter(), token_limiter()]
+
+    assert alarmed == {
+        limiter.namespace: FAILED_OPEN_METRIC if limiter.on_error == "open" else FAILED_CLOSED_METRIC
+        for limiter in limiters
+    }
+    assert [name for name, metric in alarmed.items() if metric == FAILED_OPEN_METRIC] == ["ingest"]

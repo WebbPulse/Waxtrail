@@ -12,7 +12,7 @@ Lambda behind an API Gateway HTTP API, with DynamoDB and S3, serverless only
 uv sync --frozen
 docker compose up -d
 export DYNAMODB_ENDPOINT_URL=http://localhost:8001 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local
-uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --no-identity --prefix waxtrail-local --region us-west-2
+uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --prefix waxtrail-local --region us-west-2
 uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
 uv run python -m scripts.api_reference         # after changing a public route or model
@@ -63,7 +63,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `events`, `identity`, `exports`, `workloads` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
-  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB; the
+  `events:write`, per-tenant rate limit that accepts when its table cannot be reached, up to 100 events and 1 MiB; the
   organization `waxtrail` and actions starting `waxtrail.` are refused, since only
   the service records those),
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
@@ -101,7 +101,13 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `POST /v1/webhook-destinations/{destination_id}/rotate-secret` and
   `DELETE /v1/webhook-destinations/{destination_id}` (Bearer API key with
   `org:manage`: up to 10 public HTTPS addresses the tenant's events are posted
-  to). API Gateway uses explicit route keys
+  to), and
+  `/v1/identity/*` (the shared `webbpulse.identity` issuer in
+  `domains/identity/issuer.py`: password sign-in, refresh, sign-out and sessions for
+  console users. Registration, passkeys and TOTP are off, the refresh cookie is
+  host-only on that path, and no other route accepts its tokens yet. Staging alone
+  serves `/v1/identity/e2e/users`, which creates the user the e2e run signs in as).
+  API Gateway uses explicit route keys
   (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
   `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in

@@ -151,6 +151,7 @@ def export_limiter() -> RateLimiter:
         namespace=RATE_LIMIT_NAMESPACE,
         prefix=settings.dynamodb_table_prefix,
         endpoint_url=settings.dynamodb_endpoint_url,
+        on_error="closed",
     )
 
 

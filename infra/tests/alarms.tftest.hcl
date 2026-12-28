@@ -56,6 +56,25 @@ override_data {
 }
 
 override_module {
+  target          = module.identity
+  override_during = plan
+  outputs = {
+    active_signing_key_arn = "arn:aws:kms:us-west-2:123456789012:key/33333333-3333-3333-3333-333333333333"
+    identity_environment = {
+      IDENTITY_ISSUER = "https://api.staging.waxtrail.dev/v1/identity"
+    }
+  }
+}
+
+override_module {
+  target          = module.identity_users
+  override_during = plan
+  outputs = {
+    table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
+  }
+}
+
+override_module {
   target          = module.dynamodb
   override_during = plan
   outputs = {
@@ -163,6 +182,10 @@ run "every_alarm_notifies_someone" {
         aws_cloudwatch_metric_alarm.checkpoint_failures,
         aws_cloudwatch_metric_alarm.daily_root_failures,
         aws_cloudwatch_metric_alarm.export_failures,
+        aws_cloudwatch_metric_alarm.rate_limit_failures["ingest"],
+        aws_cloudwatch_metric_alarm.rate_limit_failures["export"],
+        aws_cloudwatch_metric_alarm.rate_limit_failures["verify-run"],
+        aws_cloudwatch_metric_alarm.rate_limit_failures["workload-token"],
         aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
         aws_cloudwatch_metric_alarm.webhook_dead_letters,
         aws_cloudwatch_metric_alarm.webhook_failures["waxtrail-production-webhook-fanout"],
@@ -170,7 +193,7 @@ run "every_alarm_notifies_someone" {
         aws_cloudwatch_metric_alarm.webhook_fanout_lag,
       ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
     ])
-    error_message = "Checkpoint, daily root, export, unrecorded revocation and webhook alarms must publish to the alarm topic."
+    error_message = "Checkpoint, daily root, export, rate limit, unrecorded revocation and webhook alarms must publish to the alarm topic."
   }
 
   assert {

@@ -65,6 +65,25 @@ override_resource {
 }
 
 override_module {
+  target          = module.identity
+  override_during = plan
+  outputs = {
+    active_signing_key_arn = "arn:aws:kms:us-west-2:123456789012:key/33333333-3333-3333-3333-333333333333"
+    identity_environment = {
+      IDENTITY_ISSUER = "https://api.staging.waxtrail.dev/v1/identity"
+    }
+  }
+}
+
+override_module {
+  target          = module.identity_users
+  override_during = plan
+  outputs = {
+    table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
+  }
+}
+
+override_module {
   target          = module.dynamodb
   override_during = plan
   outputs = {
@@ -173,5 +192,44 @@ run "production_deploy_role_reads_no_isolation_tenants" {
   assert {
     condition     = length(local.github_actions_isolation_statements) == 0
     error_message = "Production has no isolation test tenants, so its role must not be granted any."
+  }
+}
+
+run "staging_deploy_role_signs_only_with_the_staging_sign_in_key" {
+  command = plan
+
+  variables {
+    environment            = "staging"
+    parent_route53_zone_id = "Z09119392KWZHXQM8H1D2"
+    route53_write_role_arn = "arn:aws:iam::210987654321:role/WebbPulse-Waxtrail-staging-Route53-Delegation"
+    route53_read_role_arn  = "arn:aws:iam::210987654321:role/WebbPulse-Waxtrail-staging-Route53-Delegation-Reader"
+  }
+
+  assert {
+    condition     = toset(one(local.github_actions_sign_in_statements).actions) == toset(["kms:GetPublicKey", "kms:Sign"]) && one(local.github_actions_sign_in_statements).resources == ["arn:aws:kms:us-west-2:123456789012:key/33333333-3333-3333-3333-333333333333"]
+    error_message = "The staging e2e role may sign its admin token with the issuer's key and no other."
+  }
+
+  assert {
+    condition     = local.identity_api_environment.IDENTITY_EPHEMERAL_USERS_ENABLED == "true"
+    error_message = "Staging must let the e2e run create the user it signs in as."
+  }
+}
+
+run "production_deploy_role_cannot_sign_and_no_route_creates_users" {
+  command = plan
+
+  variables {
+    environment = "production"
+  }
+
+  assert {
+    condition     = length(local.github_actions_sign_in_statements) == 0
+    error_message = "The production deploy role must not be able to sign a token."
+  }
+
+  assert {
+    condition     = local.identity_api_environment.IDENTITY_EPHEMERAL_USERS_ENABLED == "false" && length([for route in local.api_routes : route if strcontains(route, "/e2e/")]) == 0
+    error_message = "Production must not serve or route the e2e user routes."
   }
 }

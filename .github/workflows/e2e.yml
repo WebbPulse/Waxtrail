@@ -73,7 +73,7 @@ jobs:
       enforce-page-budget: false
       working-directory: backend
       install-command: uv sync --locked --group e2e
-      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts= --tb=short' || '-o addopts= --tb=short -n 2 --dist loadgroup' }}
+      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts= --tb=short' || '-o addopts= --tb=short -n auto --dist loadgroup' }}
       codeartifact-domain: webbpulse
       read-only-environments: "production,staging"
       terraform-workspaces: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'Waxtrail' || 'Waxtrail-staging' }}
@@ -82,6 +82,9 @@ jobs:
       gate-signing-key-ssm-parameter: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/waxtrail-staging/access-gate/signing-private-key' || '' }}
       gate-key-pair-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'K3UQXGIHMAHYP1' || '' }}
       gate-cookie-domain: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'staging.waxtrail.dev' || '' }}
+      kms-key-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'alias/waxtrail-staging-identity-signing' || '' }}
+      issuer: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'https://api.staging.waxtrail.dev/v1/identity' || '' }}
+      audience: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'waxtrail-staging-api' || '' }}
       api-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'tjy6a6cmw9' || 'tyqlcxcbg9' }}
       access-log-group: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '/aws/apigateway/waxtrail-production-api' || '/aws/apigateway/waxtrail-staging-api' }}
       web-base-url: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'https://app.staging.waxtrail.dev' || '' }}
