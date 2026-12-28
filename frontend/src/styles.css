@@ -1033,6 +1033,167 @@ kbd {
   color: var(--wp-color-muted-foreground);
 }
 
+.wt-sign-in a,
+.wt-keys-note a,
+.wt-reference a {
+  color: var(--wp-color-foreground);
+}
+
+.wt-reference {
+  display: grid;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.5rem 4rem;
+  gap: 1.5rem;
+}
+
+.wt-reference-body {
+  display: grid;
+  align-items: start;
+  gap: 1.5rem 3rem;
+  grid-template-columns: 14rem minmax(0, 1fr);
+}
+
+.wt-reference nav {
+  position: sticky;
+  top: 3.5rem;
+  max-height: calc(100dvh - 3.5rem);
+  overflow: auto;
+  padding: 0.25rem 0.25rem 1.5rem;
+}
+
+.wt-reference nav ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.wt-reference nav summary {
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-reference nav details > ul > li {
+  margin-top: 1rem;
+  color: var(--wp-color-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.wt-reference nav a {
+  display: flex;
+  align-items: center;
+  padding: 0.25rem 0;
+  font-size: 0.9375rem;
+  text-decoration: none;
+}
+
+.wt-reference nav a:hover {
+  text-decoration: underline;
+}
+
+.wt-reference summary {
+  cursor: pointer;
+}
+
+.wt-reference section + section {
+  margin-top: 3rem;
+}
+
+.wt-reference h3 {
+  font-family: var(--wt-font-display);
+  font-size: 1.75rem;
+  font-weight: var(--wt-weight-display);
+  line-height: 1.15;
+}
+
+.wt-reference h4,
+.wt-reference h5 {
+  margin: 0;
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-reference h4 {
+  font-size: 1.125rem;
+}
+
+.wt-reference h5 {
+  font-size: 0.9375rem;
+}
+
+.wt-reference section > * + *,
+.wt-reference article > * + * {
+  margin-top: 0.75rem;
+}
+
+.wt-reference article > h5,
+.wt-reference section > h4 {
+  margin-top: 1.5rem;
+}
+
+.wt-reference section > article {
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--wp-color-border);
+  margin-top: 1.5rem;
+  scroll-margin-top: 3.5rem;
+}
+
+.wt-reference article > p,
+.wt-reference section > p {
+  max-width: 42rem;
+  overflow-wrap: anywhere;
+}
+
+.wt-reference-address b {
+  color: var(--wt-claret);
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-reference-fields > div {
+  display: grid;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--wp-color-border);
+  gap: 0.25rem 1.5rem;
+  grid-template-columns: 14rem minmax(0, 1fr);
+}
+
+.wt-reference-fields dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  align-items: baseline;
+  gap: 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.wt-reference-fields dt code {
+  flex-basis: 100%;
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-reference-fields dt span,
+.wt-reference-limit {
+  color: var(--wp-color-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.wt-reference-fields dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-reference-fields dd dl {
+  padding-left: 1rem;
+  border-left: 1px solid var(--wp-color-border);
+  margin-top: 0.5rem;
+}
+
+.wt-reference-fields dd dl > div {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wt-reference-fields dd dl > div:first-child {
+  border-top: 0;
+}
+
 .wt-missing {
   padding: 4rem 1.5rem;
   text-align: center;
@@ -1045,6 +1206,16 @@ kbd {
 }
 
 @media (width < 64rem) {
+  .wt-reference-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wt-reference nav {
+    position: static;
+    max-height: none;
+    padding: 0;
+  }
+
   .wt-events-page[data-open='true'] {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1171,8 +1342,13 @@ kbd {
     margin-left: 0;
   }
 
-  .wt-keys-page {
+  .wt-keys-page,
+  .wt-reference {
     padding: 1rem 0.75rem 3rem;
+  }
+
+  .wt-reference-fields > div {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .wt-keys li {
@@ -1214,6 +1390,8 @@ kbd {
   .wt-top h1 a,
   .wt-top nav a,
   .wt-detail summary,
+  .wt-reference summary,
+  .wt-reference nav a,
   .wt-filters summary {
     min-width: var(--wp-touch-target);
     min-height: var(--wp-touch-target);
@@ -1229,7 +1407,8 @@ kbd {
     align-items: center;
   }
 
-  .wt-detail summary {
+  .wt-detail summary,
+  .wt-reference summary {
     padding-block: 0.625rem;
   }
 

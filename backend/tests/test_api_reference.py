@@ -9,6 +9,10 @@ import pytest
 from pydantic import BaseModel
 
 from scripts.api_reference import INTERNAL, OPERATIONS, SCOPES, TARGET, UndescribedError, document, render
+from waxtrail.domains.events.router import MAX_BODY_BYTES
+from waxtrail.domains.events.schema import MAX_EVENT_BYTES
+from waxtrail.domains.workloads.router import MAX_IDENTITIES
+from waxtrail.settings import Settings
 from waxtrail.wiring import build_app
 
 from .tenants import TENANT_A
@@ -190,3 +194,21 @@ def test_an_error_has_the_shape_the_reference_gives_it(client: TestClient, table
     body = client.get("/v1/events", headers=bearer(TENANT_A)).json()
 
     assert set(schema["required"]) <= body.keys() <= schema["properties"].keys()
+
+
+def test_the_limits_in_the_text_are_the_ones_the_app_applies() -> None:
+    """The numbers written into descriptions match the defaults every environment runs on."""
+    text = render()
+    fields = Settings.model_fields
+
+    for limit, window, sentence in (
+        ("ingest_rate_limit", 60, "more than {} requests in a minute"),
+        ("export_rate_limit", 3600, "more than {} exports in an hour"),
+        ("verify_run_rate_limit", 3600, "more than {} runs in an hour"),
+        ("token_rate_limit", 60, "This address made more than {} requests in a minute"),
+    ):
+        assert sentence.format(fields[limit].default) in text
+        assert fields[limit.replace("limit", "window_seconds")].default == window
+    assert f"already has {MAX_IDENTITIES} identities" in text
+    assert fields["export_url_seconds"].default == 15 * 60
+    assert f"up to {MAX_BODY_BYTES // 1024**2} MiB and each event up to {MAX_EVENT_BYTES // 1024} KiB" in text

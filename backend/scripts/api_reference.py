@@ -698,7 +698,7 @@ def document(app: FastAPI) -> Node:
                 SECURITY_SCHEME: {
                     "type": "http",
                     "scheme": "bearer",
-                    "description": "An API key or a workload's token, sent as `Authorization: Bearer <key>`.",
+                    "description": "Send an API key or a workload's token as `Authorization: Bearer <key>`.",
                 }
             },
         },

@@ -11,6 +11,9 @@ export const EVENTS_PATH = '/events';
 /** The page for the account's keys, which belong to no one organization. */
 export const KEYS_PATH = '/keys';
 
+/** The public page about every route of the API. */
+export const REFERENCE_PATH = '/reference';
+
 /** The organization the API records changes to the account's keys in. */
 export const ACCOUNT_ORGANIZATION = 'waxtrail';
 

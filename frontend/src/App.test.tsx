@@ -390,6 +390,9 @@ describe('organizations', () => {
     expect(request.textContent).toContain('/v1/events');
     expect(request.textContent).toContain('$WAXTRAIL_API_KEY');
     expect(screen.queryByRole('button', { name: 'Create an ingest key' })).toBeNull();
+    const reference = screen.getByRole('link', { name: 'API reference (opens a new tab)' });
+    expect(reference.getAttribute('href')).toBe('/reference');
+    expect(reference.getAttribute('target')).toBe('_blank');
     identity.organizations = [SAMPLE_ORGANIZATION];
     fireEvent.focus(window);
     await screen.findAllByRole('listitem');

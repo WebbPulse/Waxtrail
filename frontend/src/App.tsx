@@ -13,8 +13,15 @@ import { EventsPage } from './components/EventsPage';
 import { KeysPage } from './components/KeysPage';
 import { Layout } from './components/Layout';
 import { OrganizationPage, OrganizationsPage } from './components/OrganizationPages';
-import { canManageKeys, canReadEvents, EVENTS_PATH, KEYS_PATH } from './components/organizations';
+import {
+  canManageKeys,
+  canReadEvents,
+  EVENTS_PATH,
+  KEYS_PATH,
+  REFERENCE_PATH,
+} from './components/organizations';
 import { SignInPage } from './components/SignInPage';
+import { ApiReferencePage } from './reference/ApiReferencePage';
 import { SessionContext, type Session } from './session';
 
 /** Props of {@link App}. */
@@ -28,8 +35,8 @@ export interface AppProps {
 }
 
 /**
- * Renders the console. Everything but sign-in needs a session, and a session
- * ends when the API stops accepting its key. The caller supplies the router.
+ * Renders the console. Everything but sign-in and the API
+ * reference needs a session, and a session ends when the API stops accepting its key. The caller supplies the router.
  *
  * @param props - The API origin and the transport.
  * @returns The console.
@@ -108,6 +115,7 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
       <ToastProvider>
         <Routes>
           <Route element={<Layout sampleData={sampleData} />}>
+            <Route path={REFERENCE_PATH} element={<ApiReferencePage />} />
             {session ? (
               <>
                 <Route
