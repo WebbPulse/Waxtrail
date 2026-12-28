@@ -9,7 +9,7 @@ on:
         required: false
         default: ""
   workflow_run:
-    workflows: [Deploy Backend]
+    workflows: [Deploy Backend, Deploy Frontend]
     types: [completed]
     branches: [main, staging]
   push:
@@ -31,16 +31,30 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Dispatch this workflow on staging for the deployed commit
+      - name: Dispatch this workflow on staging once every deploy of the commit is done
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: gh workflow run e2e.yml --ref staging -f sha="$HEAD_SHA"
+        run: |
+          deploy_result() {
+            gh run list --workflow "$1" --branch staging --commit "$HEAD_SHA" --limit 1 --json status,conclusion \
+              --jq '.[0] | if . == null then "absent" elif .status != "completed" then "running" else .conclusion end'
+          }
+          backend="$(deploy_result "Deploy Backend")"
+          frontend="$(deploy_result "Deploy Frontend")"
+          echo "Deploy Backend: ${backend}. Deploy Frontend: ${frontend}."
+          if [ "$backend" != "success" ]; then
+            echo "No finished backend deploy on this commit, so there is no suite to start."
+          elif [ "$frontend" != "success" ] && [ "$frontend" != "absent" ]; then
+            echo "The console deploy has not succeeded. The suite starts when it does."
+          else
+            gh workflow run e2e.yml --ref staging -f sha="$HEAD_SHA"
+          fi
 
   e2e:
     name: Verify the deployed environment
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_branch != 'staging'
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch != 'staging' && github.event.workflow_run.name == 'Deploy Backend')
     permissions:
       contents: read
       actions: read
