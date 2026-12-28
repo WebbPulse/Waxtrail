@@ -170,7 +170,9 @@ def test_a_person_registers_confirms_and_owns_a_tenant_of_their_own(
     headers = {"Authorization": f"Bearer {session.json()['access_token']}"}
     (membership,) = tenants()
     assert membership.role == "owner"
-    assert web.get("/v1/me", headers=headers).json()["tenant_id"] == membership.org_id
+    me = web.get("/v1/me", headers=headers).json()
+    assert me["key_id"] == f"user:{membership.user_id}"
+    assert "org:manage" in me["scopes"]
     assert web.get("/v1/api-keys", headers=headers).json()["items"] == []
     org = asyncio.run(directory().get_org(membership.org_id))
     assert org is not None
