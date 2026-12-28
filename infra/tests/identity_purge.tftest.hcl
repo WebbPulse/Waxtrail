@@ -199,6 +199,26 @@ run "a_deleted_user_is_purged_by_its_own_worker" {
   }
 
   assert {
+    condition = jsondecode(aws_iam_role_policy.identity_purge_memberships[0].policy).Statement == [
+      {
+        Sid       = "ForgetTenantsOfUser"
+        Effect    = "Allow"
+        Action    = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource  = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-directory"]
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["USER#*"] } }
+      },
+      {
+        Sid       = "RemoveMember"
+        Effect    = "Allow"
+        Action    = ["dynamodb:DeleteItem"]
+        Resource  = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-members"]
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["*#MEMBER"] } }
+      },
+    ]
+    error_message = "The purge worker may read and delete a person's own tenant listing and delete members, never a tenant."
+  }
+
+  assert {
     condition     = length([for route in local.api_routes : route if strcontains(route, "purge")]) == 0
     error_message = "The purge must never be reachable through the API."
   }
