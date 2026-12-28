@@ -9,6 +9,7 @@ export default defineConfig(({ command, mode }) => ({
   plugins: [react()],
   define: { __SAMPLE_DATA__: JSON.stringify(command === 'serve' && mode === 'fixtures') },
   build: { assetsInlineLimit: 0 },
+  preview: { proxy: { '/v1': 'http://127.0.0.1:8000' } },
   test: {
     projects: [
       {

@@ -128,6 +128,41 @@ export const CheckRunPageSchema = z.object({
   next_cursor: z.string().nullish(),
 });
 
+/** A SHA-256 hash, as the API writes it. */
+const HashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** The path from an organization's chain to a day's Merkle root. */
+export const InclusionProofSchema = z.object({
+  date: z.string(),
+  tree_size: z.number().int().positive(),
+  leaf_index: z.number().int().nonnegative(),
+  leaf: z.object({
+    tenant_id: z.string(),
+    organization_id: z.string(),
+    seq: z.number().int().positive(),
+    hash: HashSchema,
+  }),
+  path: z.array(HashSchema),
+});
+
+/** The path from an organization's chain to a day's Merkle root. */
+export type InclusionProof = z.infer<typeof InclusionProofSchema>;
+
+/** An organization's proof for a day, with the signed root it should lead to. */
+export const DayProofSchema = z.object({
+  organization_id: z.string(),
+  proof: InclusionProofSchema,
+  statement: z.object({
+    date: z.string(),
+    tree_size: z.number().int(),
+    root_hash: HashSchema,
+    computed_at: z.string(),
+  }),
+});
+
+/** An organization's proof for a day, with the signed root it should lead to. */
+export type DayProof = z.infer<typeof DayProofSchema>;
+
 /** What a key may do. */
 export const ScopeSchema = z.enum(['events:write', 'events:read', 'org:manage']);
 

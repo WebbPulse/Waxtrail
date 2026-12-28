@@ -55,6 +55,34 @@ export function canonicalJson(value: unknown): string {
 }
 
 /**
+ * Reads hexadecimal digits as bytes.
+ *
+ * @param hex - The digits, two for each byte.
+ * @returns The bytes.
+ */
+export function fromHex(hex: string): Uint8Array {
+  return Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+}
+
+/**
+ * Hashes byte strings, one after the other, with SHA-256.
+ *
+ * @param parts - The byte strings.
+ * @returns The digest, as 64 lower-case hexadecimal digits.
+ * @throws Error When the browser offers no Web Crypto, as on an insecure page.
+ */
+export async function sha256Hex(...parts: readonly Uint8Array[]): Promise<string> {
+  const input = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    input.set(part, offset);
+    offset += part.length;
+  }
+  const digest = await crypto.subtle.digest('SHA-256', input);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
  * Computes the hash an event should carry.
  *
  * @param event - The event, with every field the API returned.
@@ -69,13 +97,6 @@ export async function computeHash(event: HashableEvent): Promise<string> {
       fields[name],
     ]),
   );
-  const previous = Uint8Array.from(event.prev_hash.match(/../g) ?? [], (pair) =>
-    Number.parseInt(pair, 16),
-  );
   const record = new TextEncoder().encode(canonicalJson(hashed));
-  const input = new Uint8Array(previous.length + record.length);
-  input.set(previous);
-  input.set(record, previous.length);
-  const digest = await crypto.subtle.digest('SHA-256', input);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(fromHex(event.prev_hash), record);
 }

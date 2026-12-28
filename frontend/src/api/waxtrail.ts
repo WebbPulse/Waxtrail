@@ -15,6 +15,7 @@ import {
   AuditEventSchema,
   CheckRunPageSchema,
   CheckRunSchema,
+  DayProofSchema,
   EventCountSchema,
   EventExportSchema,
   EventPageSchema,
@@ -25,6 +26,7 @@ import {
   type ApiKey,
   type AuditEvent,
   type CheckRun,
+  type DayProof,
   type EventCount,
   type EventExport,
   type ExportFormat,
@@ -123,6 +125,12 @@ export interface WaxtrailApi {
   ) => Promise<PagedResponse<CheckRun>>;
   /** Starts a recorded check of the whole chain, or continues one by its id, one page at a time. */
   recordCheck: (organizationId: string, runId?: string, signal?: AbortSignal) => Promise<CheckRun>;
+  /** Reads the proof that ties the organization to a UTC day's signed root, or null when the day has none. */
+  readDayProof: (
+    organizationId: string,
+    day: string,
+    signal?: AbortSignal,
+  ) => Promise<DayProof | null>;
   /** Starts exporting the events that match the filters. */
   startExport: (
     organizationId: string,
@@ -267,6 +275,20 @@ export function createWaxtrailApi(client: ApiClient): WaxtrailApi {
         { ...(signal ? { signal } : {}), parse: CheckRunSchema },
       );
       return data;
+    },
+    readDayProof: async (organizationId, day, signal) => {
+      try {
+        const { data } = await client.get(
+          `/v1/streams/${encodeURIComponent(organizationId)}/proof`,
+          { query: { date: day }, ...(signal ? { signal } : {}), parse: DayProofSchema },
+        );
+        return data;
+      } catch (error) {
+        if (hasStatus(error, 404)) {
+          return null;
+        }
+        throw error;
+      }
     },
     startExport: async (organizationId, filters, format) => {
       const { data } = await client.post(

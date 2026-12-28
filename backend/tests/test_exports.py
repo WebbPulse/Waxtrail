@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import boto3
 import pytest
 from botocore.exceptions import ClientError
+from webbpulse.ratelimit import FAILED_CLOSED_RETRY_SECONDS
 
 from waxtrail import export_job
 from waxtrail.domains.events.query import EventQuery, UnreadableEventError
@@ -395,6 +396,22 @@ def test_starting_exports_is_rate_limited_per_tenant(client: TestClient, monkeyp
     assert limited.status_code == 429
     assert int(limited.headers["Retry-After"]) > 0
     assert start(client, TENANT_B).status_code == 202
+
+
+@pytest.mark.usefixtures("unreachable_rate_limits")
+def test_an_export_is_refused_when_the_rate_limit_cannot_be_counted(client: TestClient) -> None:
+    """The caller is told to ask again shortly."""
+    refused = start(client)
+
+    assert refused.status_code == 429
+    assert 0 < int(refused.headers["Retry-After"]) <= FAILED_CLOSED_RETRY_SECONDS
+
+
+def test_a_caller_without_a_key_is_refused_before_the_configuration_is_read(app_client: TestClient) -> None:
+    """Where exports are not configured, a caller with no key still learns only that it needs one."""
+    body = {"organization_id": "org", "format": "csv"}
+
+    assert app_client.post("/v1/exports", json=body).status_code == 401
 
 
 def test_unconfigured_exports_answer_503(app_client: TestClient) -> None:

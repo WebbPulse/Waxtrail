@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from playwright._impl._impl_to_api_mapping import ImplToApiMapping
 
-from e2e.console_page import API_PREFIX, refuse_writes
+from e2e.console_page import API_PREFIX, STAGING_CONSOLE_ORIGIN, console_origin, refuse_writes
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -118,3 +118,16 @@ def test_an_account_case_writes_to_the_identity_routes_only(url: str, outcomes: 
     context = WrappingContext()
     refuse_writes(cast("BrowserContext", context), allow_account=True)
     assert context.send("POST", url) == outcomes
+
+
+@pytest.mark.parametrize(
+    ("environment", "origin"),
+    [
+        ({}, STAGING_CONSOLE_ORIGIN),
+        ({"E2E_WEB_BASE_URL": ""}, STAGING_CONSOLE_ORIGIN),
+        ({"E2E_WEB_BASE_URL": "http://127.0.0.1:5173/"}, "http://127.0.0.1:5173"),
+    ],
+)
+def test_the_guard_follows_the_console_under_test(environment: dict[str, str], origin: str) -> None:
+    """The run's own web address decides which origin is guarded, and staging is the default."""
+    assert console_origin(environment) == origin

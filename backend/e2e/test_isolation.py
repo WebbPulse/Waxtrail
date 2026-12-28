@@ -1,11 +1,12 @@
-"""Cross-tenant isolation against the deployed API, as two dedicated test tenants.
+"""Cross-tenant isolation against a running API, as two dedicated test tenants.
 
 Waxtrail has no sign-in: a tenant is whoever holds one of its API keys. Staging keeps two
 dedicated test tenants, each with an admin key (`org:manage`, `events:read`, `events:write`)
 stored as a SecureString JSON object `{"tenant_id": ..., "api_key": ...}` under
 `/waxtrail-staging/e2e-isolation`, and each with at least one event already recorded under the
 organization `isolation-e2e`. `scripts/provision_isolation_tenants.py` creates them. On staging
-a missing tenant fails the suite; production has no test tenants and skips it.
+a missing tenant fails the suite. A local stack gets two fresh tenants per run. Production has no
+test tenants and skips it.
 
 The probes only read, because Waxtrail's events can never be deleted. The one write is a tenant's
 own seed event, sent only while its facets do not hold it yet, so that each tenant has an action
@@ -35,7 +36,7 @@ from e2e.isolation_tenants import (
     own_target_type,
     record_own_values_once,
 )
-from e2e.tenant_credentials import read_credential, ssm_prefix
+from e2e.tenant_credentials import tenant_credential
 
 if TYPE_CHECKING:
     import boto3
@@ -141,11 +142,9 @@ def probe_tenants(anon: E2EClient, boto3_session: boto3.session.Session) -> tupl
     Returns:
         The tenants.
     """
-    prefix = ssm_prefix()
-    ssm = boto3_session.client("ssm")
     tenants: list[ProbeTenant] = []
     for parameter in TENANT_PARAMETERS:
-        credential = read_credential(ssm, f"{prefix}/{parameter}")
+        credential = tenant_credential(parameter, boto3_session)
         org = Org(
             org_id=parse_org_id(credential.tenant_id),
             slug=f"tenant-{credential.tenant_id.lower()}",
