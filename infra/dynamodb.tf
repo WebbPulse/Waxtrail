@@ -125,6 +125,7 @@ module "dynamodb" {
       hash_key                 = "PK"
       range_key                = "SK"
       ttl_attribute            = "expires_at"
+      stream_view_type         = "KEYS_ONLY"
       recovery_period_in_days  = local.event_table_recovery_period_in_days
       global_secondary_indexes = local.main_table_global_secondary_indexes
     }

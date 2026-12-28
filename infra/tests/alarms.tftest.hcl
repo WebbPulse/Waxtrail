@@ -59,6 +59,9 @@ override_module {
   target          = module.dynamodb
   override_during = plan
   outputs = {
+    stream_arns = {
+      main = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main/stream/2026-01-01T00:00:00.000"
+    }
     table_arns = {
       main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
       api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
@@ -161,9 +164,13 @@ run "every_alarm_notifies_someone" {
         aws_cloudwatch_metric_alarm.daily_root_failures,
         aws_cloudwatch_metric_alarm.export_failures,
         aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
+        aws_cloudwatch_metric_alarm.webhook_dead_letters,
+        aws_cloudwatch_metric_alarm.webhook_failures["waxtrail-production-webhook-fanout"],
+        aws_cloudwatch_metric_alarm.webhook_failures["waxtrail-production-webhook-delivery"],
+        aws_cloudwatch_metric_alarm.webhook_fanout_lag,
       ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
     ])
-    error_message = "Checkpoint, daily root, export and unrecorded revocation alarms must publish to the alarm topic."
+    error_message = "Checkpoint, daily root, export, unrecorded revocation and webhook alarms must publish to the alarm topic."
   }
 
   assert {

@@ -96,7 +96,12 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   the console's CloudFront, whose address callers share: trades a signed STS
   request or an OIDC token for a 15-minute `wxt_` bearer token with the
   identity's scopes; AWS proofs must be signed for `WORKLOAD_AUDIENCE`; every refusal
-  is the same 401, whether the proof is bad or the identity unknown). API Gateway uses explicit route keys
+  is the same 401, whether the proof is bad or the identity unknown),
+  `POST`/`GET /v1/webhook-destinations`,
+  `POST /v1/webhook-destinations/{destination_id}/rotate-secret` and
+  `DELETE /v1/webhook-destinations/{destination_id}` (Bearer API key with
+  `org:manage`: up to 10 public HTTPS addresses the tenant's events are posted
+  to). API Gateway uses explicit route keys
   (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
   `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
@@ -160,6 +165,15 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   to 400 MB. `GET /v1/exports/{export_id}` answers a 15-minute presigned URL.
   The files are plaintext under SSE-S3 and expire after a day; a shredded
   tenant gets 403
+- **Webhooks**: the main table's KEYS_ONLY stream, filtered to new events, feeds
+  `waxtrail-<env>-webhook-fanout` (`waxtrail.webhook_fanout_job`), which queues
+  one message of ids per destination on `waxtrail-<env>-webhook-deliveries`.
+  `waxtrail-<env>-webhook-delivery` (`waxtrail.webhook_delivery_job`, own role,
+  no writes) reads the event as `GET /v1/events/{seq}` does and posts it signed
+  through `webbpulse.http.safe_client`, which refuses non-public addresses on
+  every send. `RETRY_DELAYS` spaces 8 attempts over about 10 hours, then the
+  message goes to the dead letter queue, which alarms. Destinations are
+  `T#<tenant>`/`H#<destination id>` with the address and signing secret sealed
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
   (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory
@@ -167,7 +181,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `ROOT_SIGNING_KEY_ID` (daily root function only), `EXPORT_BUCKET` (API and
   export functions), `EXPORT_FUNCTION_NAME` (API only), `EXPORT_RATE_LIMIT`
   (default 20), `EXPORT_RATE_WINDOW_SECONDS` (default 3600),
-  `EXPORT_URL_SECONDS` (default 900)
+  `EXPORT_URL_SECONDS` (default 900), `WEBHOOK_QUEUE_URL` (webhook functions only)
 
 ## Deployment
 

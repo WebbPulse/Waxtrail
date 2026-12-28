@@ -15,6 +15,7 @@ import pytest
 
 from waxtrail.db import MAIN_TABLE
 from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
+from waxtrail.webhook_delivery_job import MAX_ATTEMPTS
 
 INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
 
@@ -232,3 +233,11 @@ def _tfvar(environment: str, name: str) -> str:
 def test_production_checkpoints_outlive_a_year_of_history() -> None:
     """Production anchors stay locked for at least a year, so old history cannot be rewritten."""
     assert int(_tfvar("production", "checkpoint_retention_days")) >= 365
+
+
+def test_the_queue_gives_up_after_the_last_scheduled_attempt() -> None:
+    """The queue drops a delivery to the dead letter queue exactly when the worker's schedule ends."""
+    source = (INFRA / "webhooks.tf").read_text(encoding="utf-8")
+    declared = re.search(r"webhook_delivery_max_receive_count = (\d+)", source)
+    assert declared is not None
+    assert int(declared[1]) == MAX_ATTEMPTS
