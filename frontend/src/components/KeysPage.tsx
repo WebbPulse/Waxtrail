@@ -13,7 +13,15 @@ import { useSession } from '../session';
 import { formatInstant, formatNumber, type TimeZoneChoice } from '../viewer/format';
 import { useTimeZoneChoice } from '../zone';
 import { CreateKeyDialog, RevokeKeyDialog, RotateKeyDialog, SecretDialog } from './KeyDialogs';
-import { findOwnKey, grantableScopes, keyLabel, keyStatus, sortKeys, type KeyStatus } from './keys';
+import {
+  describeCreator,
+  findOwnKey,
+  grantableScopes,
+  keyLabel,
+  keyStatus,
+  sortKeys,
+  type KeyStatus,
+} from './keys';
 import { REFERENCE_PATH } from './organizations';
 import { useNow } from './use-now';
 
@@ -28,6 +36,8 @@ type OpenDialog =
 interface KeyRowProps {
   /** The key. */
   apiKey: ApiKey;
+  /** Who created it, as the words that follow "Created". */
+  creator: string;
   /** True when the reader is signed in with this key. */
   isOwn: boolean;
   /** Whether it still works. */
@@ -44,7 +54,7 @@ interface KeyRowProps {
  * @param props - The key, the zone and the handler.
  * @returns The row.
  */
-function KeyRow({ apiKey, isOwn, status, zone, onChange }: KeyRowProps) {
+function KeyRow({ apiKey, creator, isOwn, status, zone, onChange }: KeyRowProps) {
   const label = keyLabel(apiKey);
   return (
     <li data-status={status}>
@@ -56,7 +66,9 @@ function KeyRow({ apiKey, isOwn, status, zone, onChange }: KeyRowProps) {
       <p className="wt-key-facts">
         <code>{apiKey.prefix}…</code>
         <span>{apiKey.scopes.join(', ')}</span>
-        <span>Created {formatInstant(apiKey.created_at, zone)}</span>
+        <span>
+          Created {formatInstant(apiKey.created_at, zone)} {creator}
+        </span>
         <span>
           {apiKey.last_used_at === ''
             ? 'Never used'
@@ -105,7 +117,7 @@ function KeyRow({ apiKey, isOwn, status, zone, onChange }: KeyRowProps) {
  * @returns The page.
  */
 export function KeysPage() {
-  const { account, api, id, isOwnPrefix } = useSession();
+  const { account, api, id, identity, isOwnPrefix } = useSession();
   const [zone] = useTimeZoneChoice();
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const queryKey = ['keys', id];
@@ -181,6 +193,7 @@ export function KeysPage() {
                 <KeyRow
                   key={key.key_id}
                   apiKey={key}
+                  creator={describeCreator(key, data, identity.key_id)}
                   isOwn={key === own}
                   status={keyStatus(key, now)}
                   zone={zone}

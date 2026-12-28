@@ -155,6 +155,18 @@ def test_a_stale_listing_does_not_keep_a_removed_member_in(client: TestClient) -
     assert client.get("/v1/me", headers=bearer()).status_code == 403
 
 
+def test_the_key_list_names_the_person_who_created_or_rotated_a_key(client: TestClient) -> None:
+    """A key a person made, and one they rotated, both lead back to that person."""
+    tenant(role="admin")
+    created = client.post("/v1/api-keys", headers=bearer(), json={"name": "ci", "scopes": ["events:write"]}).json()
+    rotated = client.post(f"/v1/api-keys/{created['key_id']}/rotate", headers=bearer()).json()
+
+    listed = {key["key_id"]: key["created_by"] for key in client.get("/v1/api-keys", headers=bearer()).json()["items"]}
+
+    assert created["created_by"] == rotated["created_by"] == f"user:{PERSON}"
+    assert listed == {created["key_id"]: f"user:{PERSON}", rotated["key_id"]: f"user:{PERSON}"}
+
+
 def test_a_role_change_applies_to_the_next_request(client: TestClient) -> None:
     """A demoted admin keeps reading and stops managing, with the same token."""
     tenant_id = tenant(role="admin")
