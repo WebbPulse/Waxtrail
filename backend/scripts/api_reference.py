@@ -253,8 +253,8 @@ OPERATIONS: Final[Mapping[tuple[str, str], Operation]] = {
     ),
     ("delete", "/v1/api-keys/{key_id}"): Operation(
         title="Revoke an API key",
-        text="Stops a key from working. This also revokes every key it created and removes every workload identity "
-        "those keys registered.",
+        text="Stops a key from working. This also revokes every key it created, and removes every workload identity "
+        "and webhook destination those keys made.",
         scopes=(MANAGE,),
         success="The key no longer works.",
         errors={403: NOT_MANAGER, 404: "There is no such key.", 422: MALFORMED, 503: UNRECORDED},
@@ -289,6 +289,55 @@ OPERATIONS: Final[Mapping[tuple[str, str], Operation]] = {
         success="The identity is gone.",
         errors={403: NOT_MANAGER, 404: "There is no such identity.", 422: MALFORMED, 503: UNRECORDED},
     ),
+    ("get", "/v1/webhook-destinations"): Operation(
+        title="List webhook destinations",
+        text="Lists where your events are sent, oldest first. Signing secrets are never shown again.",
+        scopes=(MANAGE,),
+        success="The destinations.",
+        errors={403: f"The key lacks `{MANAGE}`, or {SHREDDED}.", 422: MALFORMED},
+    ),
+    ("post", "/v1/webhook-destinations"): Operation(
+        title="Send events to an address",
+        text=(
+            "Posts every event recorded from now on to an HTTPS address on the public internet: all your "
+            "organizations' events, and the ones we record about changes to your account. The body is the event as "
+            "`GET /v1/events/{seq}` returns it.\n\n"
+            "To check that a request came from us, compute the HMAC-SHA256 of the `X-Webhook-Timestamp` header, a "
+            "full stop and the raw body, keyed with the signing secret. The `X-Webhook-Signature` header is `sha256=` "
+            "followed by that value in hex. Refuse old timestamps.\n\n"
+            "Answer with any 2xx status within 10 seconds. Anything else counts as a failure, redirects included, and "
+            "each event is tried up to 8 times over about 10 hours. An event can arrive more than once or out of "
+            "order, so use its `id` to spot repeats."
+        ),
+        scopes=(MANAGE,),
+        success="The new destination, with its signing secret.",
+        errors={
+            403: f"The key lacks `{MANAGE}`, or {SHREDDED}.",
+            409: "Your account already has 10 webhook destinations.",
+            422: "The address is not a public HTTPS URL, or another field is not valid.",
+            503: UNRECORDED,
+        },
+    ),
+    ("post", "/v1/webhook-destinations/{destination_id}/rotate-secret"): Operation(
+        title="Rotate a signing secret",
+        text="Replaces a destination's signing secret. The old one stops being used at once.",
+        scopes=(MANAGE,),
+        success="The new signing secret.",
+        errors={
+            403: f"The key lacks `{MANAGE}`, or {SHREDDED}.",
+            404: "There is no such destination.",
+            409: "The destination was changed or removed at the same time.",
+            422: MALFORMED,
+            503: UNRECORDED,
+        },
+    ),
+    ("delete", "/v1/webhook-destinations/{destination_id}"): Operation(
+        title="Stop sending events to an address",
+        text="Removes a destination. Events still waiting to be sent to it are dropped.",
+        scopes=(MANAGE,),
+        success="The destination is gone.",
+        errors={403: NOT_MANAGER, 404: "There is no such destination.", 422: MALFORMED, 503: UNRECORDED},
+    ),
     ("post", "/v1/auth/token"): Operation(
         title="Get a token for a workload",
         text=(
@@ -316,6 +365,7 @@ SECTIONS: Final[Mapping[str, str]] = {
     "exports": "Exports",
     "api-keys": "API keys",
     "workload-identities": "Workload identities",
+    "webhooks": "Webhooks",
 }
 """The heading each of the app's tags appears under."""
 
@@ -337,6 +387,7 @@ PARAMETERS: Final[Mapping[str, str]] = {
     "export_id": "The export's id.",
     "key_id": "The key's id, which is not the key itself.",
     "identity_id": "The identity's id.",
+    "destination_id": "The destination's id.",
 }
 """What each path and query parameter means. A name means the same on every route."""
 

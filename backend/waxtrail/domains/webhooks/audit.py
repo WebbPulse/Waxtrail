@@ -49,9 +49,10 @@ def record_destination_event(
     Raises:
         AuditEventRejectedError: When the built event does not pass wire v1 validation.
     """
-    key = f"{TARGET_TYPE}.{change}:{destination.destination_id}"
+    once = f"{TARGET_TYPE}.{change}:{destination.destination_id}"
+    rotation = f"{once}:{int(occurred_at.timestamp() * 1_000_000)}"
     raw: dict[str, JsonValue] = {
-        "idempotency_key": f"{key}:{occurred_at.isoformat()}" if change == "secret_rotated" else key,
+        "idempotency_key": rotation if change == "secret_rotated" else once,
         "organization_id": SYSTEM_ORGANIZATION_ID,
         "action": f"waxtrail.{TARGET_TYPE}.{change}",
         "occurred_at": occurred_at.isoformat(),

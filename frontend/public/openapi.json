@@ -1872,7 +1872,7 @@
           "API keys"
         ],
         "summary": "Revoke an API key",
-        "description": "Stops a key from working. This also revokes every key it created and removes every workload identity those keys registered.",
+        "description": "Stops a key from working. This also revokes every key it created, and removes every workload identity and webhook destination those keys made.",
         "security": [
           {
             "bearer": [
@@ -2145,6 +2145,333 @@
           },
           "404": {
             "description": "There is no such identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhook-destinations": {
+      "get": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "List webhook destinations",
+        "description": "Lists where your events are sent, oldest first. Signing secrets are never shown again.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The destinations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Send events to an address",
+        "description": "Posts every event recorded from now on to an HTTPS address on the public internet: all your organizations' events, and the ones we record about changes to your account. The body is the event as `GET /v1/events/{seq}` returns it.\n\nTo check that a request came from us, compute the HMAC-SHA256 of the `X-Webhook-Timestamp` header, a full stop and the raw body, keyed with the signing secret. The `X-Webhook-Signature` header is `sha256=` followed by that value in hex. Refuse old timestamps.\n\nAnswer with any 2xx status within 10 seconds. Anything else counts as a failure, redirects included, and each event is tried up to 8 times over about 10 hours. An event can arrive more than once or out of order, so use its `id` to spot repeats.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "The new destination, with its signing secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedDestinationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Your account already has 10 webhook destinations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The address is not a public HTTPS URL, or another field is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDestinationRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/webhook-destinations/{destination_id}/rotate-secret": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Rotate a signing secret",
+        "description": "Replaces a destination's signing secret. The old one stops being used at once.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "destination_id",
+            "in": "path",
+            "required": true,
+            "description": "The destination's id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The new signing secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The destination was changed or removed at the same time.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhook-destinations/{destination_id}": {
+      "delete": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Stop sending events to an address",
+        "description": "Removes a destination. Events still waiting to be sent to it are dropped.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "destination_id",
+            "in": "path",
+            "required": true,
+            "description": "The destination's id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The destination is gone."
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such destination.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2607,6 +2934,28 @@
           }
         }
       },
+      "CreateDestinationRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "description": "A label to recognise the destination by."
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "description": "The HTTPS address to post events to."
+          }
+        }
+      },
       "CreateIdentityRequest": {
         "additionalProperties": false,
         "type": "object",
@@ -2651,6 +3000,92 @@
               }
             ],
             "description": "The OIDC subject to trust."
+          }
+        }
+      },
+      "CreatedDestinationResponse": {
+        "type": "object",
+        "required": [
+          "signing_secret",
+          "destination_id",
+          "name",
+          "url",
+          "created_at",
+          "created_by"
+        ],
+        "properties": {
+          "signing_secret": {
+            "type": "string",
+            "description": "The secret that signs every delivery. It is not shown again."
+          },
+          "destination_id": {
+            "type": "string",
+            "description": "The destination's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The destination's label."
+          },
+          "url": {
+            "type": "string",
+            "description": "The address events are posted to, without its query string."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was created."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The id of the API key that created it."
+          }
+        }
+      },
+      "DestinationResponse": {
+        "type": "object",
+        "required": [
+          "destination_id",
+          "name",
+          "url",
+          "created_at",
+          "created_by"
+        ],
+        "properties": {
+          "destination_id": {
+            "type": "string",
+            "description": "The destination's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The destination's label."
+          },
+          "url": {
+            "type": "string",
+            "description": "The address events are posted to, without its query string."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was created."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The id of the API key that created it."
+          }
+        }
+      },
+      "DestinationsResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DestinationResponse"
+            },
+            "type": "array",
+            "description": "The destinations."
           }
         }
       },
@@ -3519,6 +3954,18 @@
           "passed",
           "failed"
         ]
+      },
+      "SecretResponse": {
+        "type": "object",
+        "required": [
+          "signing_secret"
+        ],
+        "properties": {
+          "signing_secret": {
+            "type": "string",
+            "description": "The secret that signs every delivery from now on."
+          }
+        }
       },
       "StoredEvent": {
         "type": "object",

@@ -100,7 +100,16 @@ class SecretResponse(BaseModel):
 
 
 class CreatedDestinationResponse(DestinationResponse, SecretResponse):
-    """A new destination and its signing secret, which is not shown again."""
+    """A new destination and its signing secret.
+
+    Attributes:
+        destination_id: The destination's id.
+        name: The destination's label.
+        url: The address events are posted to, without its query string.
+        created_at: When it was created.
+        created_by: The id of the API key that created it.
+        signing_secret: The secret that signs every delivery. It is not shown again.
+    """
 
 
 class DestinationsResponse(BaseModel):
