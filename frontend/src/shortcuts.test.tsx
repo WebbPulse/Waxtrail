@@ -85,9 +85,11 @@ describe('keyboard shortcuts', () => {
     expect(screen.getByRole('complementary', { name: 'Open event' })).toBeTruthy();
     press('j');
     expect(focusedRow()).toBe(3);
+    const scroll = vi.spyOn(document.activeElement!, 'scrollIntoView');
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(screen.queryByRole('complementary', { name: 'Open event' })).toBeNull();
     expect(focusedRow()).toBe(3);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
   });
 
   it.each([
