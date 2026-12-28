@@ -528,6 +528,50 @@ describe('events', () => {
     });
   });
 
+  it('tells screen readers where each row is in its day, across blocks of rows', async () => {
+    const reachEnd = watchListEnd();
+    openConsole({ api: { total: 120 } });
+    await screen.findAllByRole('listitem');
+    for (const loaded of [100, 120]) {
+      await waitForListEndTrigger();
+      act(() => {
+        reachEnd();
+      });
+      await waitFor(() => {
+        expect(screen.getAllByRole('listitem')).toHaveLength(loaded);
+      });
+      const days = screen
+        .getAllByRole('list')
+        .filter((list) => list.querySelector('[data-seq]') !== null);
+      days.forEach((day, index) => {
+        const rows = within(day).getAllByRole('listitem');
+        const open = loaded < 120 && index === days.length - 1;
+        expect(rows.map((row) => row.getAttribute('aria-posinset'))).toEqual(
+          rows.map((_, at) => String(at + 1)),
+        );
+        expect(new Set(rows.map((row) => row.getAttribute('aria-setsize')))).toEqual(
+          new Set([open ? '-1' : String(rows.length)]),
+        );
+      });
+    }
+  });
+
+  it('joins the chain across blocks of rows', async () => {
+    const reachEnd = watchListEnd();
+    openConsole({ api: { total: 120 } });
+    await screen.findAllByRole('listitem');
+    await waitForListEndTrigger();
+    act(() => {
+      reachEnd();
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole('listitem')).toHaveLength(100);
+    });
+    const links = screen.getAllByRole('listitem').map((row) => row.dataset['link']);
+    expect(new Set(links.slice(0, -1))).toEqual(new Set(['joined']));
+    expect(links.at(-1)).toBe('end');
+  });
+
   it('filters by action and marks the gaps in the chain', async () => {
     const fetch = openConsole({ api: { total: 20 } });
     fireEvent.click(await screen.findByText('Filters'));
