@@ -186,11 +186,15 @@ run "every_alarm_notifies_someone" {
         aws_cloudwatch_metric_alarm.checkpoint_failures,
         aws_cloudwatch_metric_alarm.daily_root_failures,
         aws_cloudwatch_metric_alarm.export_failures,
+        aws_cloudwatch_metric_alarm.rate_limit_failures["ingest"],
+        aws_cloudwatch_metric_alarm.rate_limit_failures["export"],
+        aws_cloudwatch_metric_alarm.rate_limit_failures["verify-run"],
+        aws_cloudwatch_metric_alarm.rate_limit_failures["workload-token"],
         aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
         aws_cloudwatch_metric_alarm.identity_purge_failures[0],
       ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
     ])
-    error_message = "Checkpoint, daily root, export, unrecorded revocation and identity purge alarms must publish to the alarm topic."
+    error_message = "Checkpoint, daily root, export, rate limit, unrecorded revocation and identity purge alarms must publish to the alarm topic."
   }
 
   assert {

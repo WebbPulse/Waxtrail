@@ -7,6 +7,7 @@ because that log quotes the text it was typing and the address it was opening.
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
@@ -18,15 +19,31 @@ from webbpulse.e2e.browser import ReadOnlyRouteGuard
 from e2e.isolation_tenants import ORGANIZATION_ID
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
 
     from playwright.sync_api import Browser, BrowserContext, Locator, Page, Route, ViewportSize
     from pydantic import SecretStr
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.gate import GateCookies
 
-CONSOLE_ORIGIN: Final = "https://app.staging.waxtrail.dev"
-"""Where staging serves the console and, on the same origin, the API it reads."""
+STAGING_CONSOLE_ORIGIN: Final = "https://app.staging.waxtrail.dev"
+"""Where staging serves the console."""
+
+
+def console_origin(environment: Mapping[str, str]) -> str:
+    """Read where the run's console is, which is also the origin it calls the API on.
+
+    Args:
+        environment: The process environment.
+
+    Returns:
+        The origin without a trailing slash, staging's when the run names none.
+    """
+    return environment.get("E2E_WEB_BASE_URL", "").strip().rstrip("/") or STAGING_CONSOLE_ORIGIN
+
+
+CONSOLE_ORIGIN: Final = console_origin(os.environ)
+"""Where the console under test is."""
 
 EVENTS_PATH: Final = f"/organizations/{ORGANIZATION_ID}/events"
 """The event list of the organization both test tenants recorded their seed event under."""
@@ -97,12 +114,13 @@ def open_console(
     Yields:
         The context, signed out of the console.
     """
-    if gate_cookies is None:
+    if gate_cookies is None and not target.is_local:
         pytest.fail("Staging gates the console, but the run has no gate cookies.")
     context = browser.new_context(base_url=CONSOLE_ORIGIN, viewport=VIEWPORT)
     try:
         context.set_default_timeout(target.browser_timeout_ms)
-        context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
+        if gate_cookies is not None:
+            context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
         refuse_writes(context, allow_account=allow_account)
         yield context
     finally:

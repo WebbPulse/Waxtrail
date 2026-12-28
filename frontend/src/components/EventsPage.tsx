@@ -403,6 +403,7 @@ export function EventsPage() {
           )
         ) : null}
         <EventList
+          hasOlder={hasMore}
           events={events}
           selectedSeq={selectedSeq}
           zone={zone}
