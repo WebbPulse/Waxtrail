@@ -299,6 +299,7 @@ OPERATIONS: Final[Mapping[tuple[str, str], Operation]] = {
         success="The token.",
         errors={
             401: "The proof is not valid, or no identity trusts it. The answer does not say which.",
+            403: "The request came through the console's address. Send it to the API's own address.",
             422: MALFORMED,
             429: "This address made more than 60 requests in a minute. Wait for the seconds in `Retry-After`.",
             503: "The proof could not be checked. Try again.",

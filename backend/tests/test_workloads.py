@@ -24,7 +24,7 @@ from webbpulse.identity.workload import (
 from waxtrail.db import repository
 from waxtrail.domains.workloads import router as workload_router
 from waxtrail.domains.workloads.exchange import STS_REGIONS, aws_verifier, oidc_verifier
-from waxtrail.domains.workloads.router import GITHUB_ISSUER, NO_SUCH_IDENTITY, REFUSED
+from waxtrail.domains.workloads.router import GITHUB_ISSUER, NO_SUCH_IDENTITY, NOT_DIRECT, REFUSED
 from waxtrail.domains.workloads.store import TOKEN_LIFETIME, WorkloadStore
 from waxtrail.metrics import UNRECORDED_METRIC
 from waxtrail.settings import get_settings, reset_settings_cache
@@ -637,6 +637,22 @@ def test_exchanges_are_rate_limited_per_address(client: TestClient, monkeypatch:
 
     assert [response.status_code for response in responses] == [401, 401, 429]
     assert int(responses[-1].headers["retry-after"]) >= 1
+
+
+@pytest.mark.usefixtures("table", "sts")
+def test_an_exchange_through_cloudfront_is_refused_and_never_counted(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Callers who share an edge's address cannot use up the limit there."""
+    monkeypatch.setenv("TOKEN_RATE_LIMIT", "1")
+    reset_settings_cache()
+    body = {"identity_id": "nonsense", "oidc_jwt": "proof-text"}
+
+    forwarded = [client.post("/v1/auth/token", json=body, headers={"X-Amz-Cf-Id": "edge"}) for _ in range(2)]
+
+    assert [response.status_code for response in forwarded] == [403, 403]
+    assert forwarded[0].json()["message"] == NOT_DIRECT
+    assert aws_exchange(client, "nonsense").status_code == 401
 
 
 @pytest.mark.usefixtures("table", "sts")
