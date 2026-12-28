@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Final
 
 import pytest
+from webbpulse.dynamodb import Repository
 from webbpulse.identity import IdentityFlows
 from webbpulse.identity.storage import (
     CREDENTIALS_TABLE,
@@ -14,12 +16,17 @@ from webbpulse.identity.storage import (
     TOTP_FACTORS_TABLE,
 )
 
+from tests.sessions import directory
+from waxtrail.db import DIRECTORY_TABLE, MEMBERS_TABLE
+from waxtrail.domains.identity.hooks import tenant_slug
 from waxtrail.identity_purge_job import PurgeFailedError, handler
 from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb.service_resource import DynamoDBServiceResource, Table
+    from webbpulse.dynamodb import Key
     from webbpulse.identity import PurgeResult
+    from webbpulse.tenancy import Org
 
 GONE: Final = "user-gone"
 """The user the tests delete."""
@@ -87,7 +94,7 @@ def owners(resource: DynamoDBServiceResource, name: str) -> list[str]:
 
 @pytest.fixture
 def two_users(
-    aws_credentials: None, dynamodb_resource: DynamoDBServiceResource, identity_tables: None
+    aws_credentials: None, dynamodb_resource: DynamoDBServiceResource, identity_tables: None, table: Table
 ) -> DynamoDBServiceResource:
     """Give both users a row in every table that belongs to a user.
 
@@ -95,11 +102,12 @@ def two_users(
         aws_credentials: The package fixture that sets fake credentials and mocks AWS.
         dynamodb_resource: The mocked DynamoDB service resource.
         identity_tables: The issuer's tables.
+        table: The event table, created with the tenant tables.
 
     Returns:
         The DynamoDB service resource.
     """
-    _ = (aws_credentials, identity_tables)
+    _ = (aws_credentials, identity_tables, table)
     for user_id in (GONE, KEPT):
         row = {
             "user_id": user_id,
@@ -162,3 +170,89 @@ def test_a_failed_purge_raises_after_trying_the_rest(
         handler({"Records": [removal(GONE), removal(KEPT)]}, None)
 
     assert owners(two_users, CREDENTIALS_TABLE) == [GONE]
+
+
+def rows_naming(resource: DynamoDBServiceResource, user_id: str) -> list[dict[str, Any]]:
+    """Find every tenant row that mentions a person anywhere.
+
+    Args:
+        resource: The mocked DynamoDB service resource.
+        user_id: The person.
+
+    Returns:
+        The rows.
+    """
+    return [
+        item
+        for name in (DIRECTORY_TABLE, MEMBERS_TABLE)
+        for item in identity_table(resource, name).scan()["Items"]
+        if user_id in str(item)
+    ]
+
+
+@pytest.fixture
+def tenants(two_users: DynamoDBServiceResource) -> tuple[Org, Org]:
+    """Open one tenant the deleted user owns alone, and one they share with the other user.
+
+    Args:
+        two_users: Both users' sign-in rows.
+
+    Returns:
+        The tenant with one owner, then the shared one.
+    """
+    _ = two_users
+    orgs = directory()
+    alone = asyncio.run(orgs.create_org(slug=tenant_slug(GONE), name="Alone", owner_user_id=GONE))
+    shared = asyncio.run(orgs.create_org(slug=tenant_slug(KEPT), name="Shared", owner_user_id=KEPT))
+    asyncio.run(orgs.set_role(shared.org_id, GONE, "admin"))
+    return alone, shared
+
+
+def test_a_deleted_user_leaves_every_tenant(two_users: DynamoDBServiceResource, tenants: tuple[Org, Org]) -> None:
+    """No tenant row names the deleted user, and the other member keeps their place."""
+    _, shared = tenants
+    assert rows_naming(two_users, GONE)
+
+    handler({"Records": [removal(GONE)]}, None)
+
+    assert rows_naming(two_users, GONE) == []
+    assert [member.user_id for member in asyncio.run(directory().list_members(shared.org_id))] == [KEPT]
+    assert [listed.org_id for listed in asyncio.run(directory().orgs_for_user(KEPT))] == [shared.org_id]
+
+
+def test_a_tenant_outlives_its_only_owner(tenants: tuple[Org, Org], table: Table) -> None:
+    """Deleting the only owner leaves the tenant and its events exactly as they were."""
+    alone, _ = tenants
+    event = {"PK": f"T#{alone.org_id}", "SK": "event"}
+    table.put_item(Item=event)
+
+    handler({"Records": [removal(GONE)]}, None)
+
+    assert asyncio.run(directory().get_org(alone.org_id)) == alone
+    assert asyncio.run(directory().list_members(alone.org_id)) == ()
+    assert table.scan()["Items"] == [event]
+
+
+def test_a_removal_that_stops_part_way_is_finished_by_the_retry(
+    two_users: DynamoDBServiceResource, tenants: tuple[Org, Org], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing row is what the retry finds the tenant by, so losing its delete loses nothing."""
+    _ = tenants
+    delete = Repository.delete
+
+    def refuse_listing(self: Repository, key: Key, *, condition: object | None = None) -> None:
+        """Fail to delete a listing row and delete anything else."""
+        if str(key.get("pk", "")).startswith("USER#"):
+            raise ConnectionError
+        delete(self, key, condition=condition)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Repository, "delete", refuse_listing)
+        with pytest.raises(PurgeFailedError):
+            handler({"Records": [removal(GONE)]}, None)
+    assert rows_naming(two_users, GONE)
+
+    handler({"Records": [removal(GONE)]}, None)
+
+    assert rows_naming(two_users, GONE) == []
+    assert owners(two_users, CREDENTIALS_TABLE) == [KEPT]
