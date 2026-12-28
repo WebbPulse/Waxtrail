@@ -1,6 +1,6 @@
 """Write the public API reference the console serves, built from the app's own OpenAPI schema.
 
-    uv run python -m scripts.api_reference
+    ENVIRONMENT=local uv run python -m scripts.api_reference
 
 The live API publishes no schema. This one is built ahead of time and holds only what a
 customer needs: a route appears once `OPERATIONS` describes it, or is named in `INTERNAL`,

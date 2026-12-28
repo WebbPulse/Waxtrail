@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
+from waxtrail.domains.events.auth import PERSON_PREFIX
 from waxtrail.domains.events.schema import ValidatedEvent, validate_event
 from waxtrail.domains.workloads.store import is_identity_id
 
@@ -38,11 +39,15 @@ def credential_actor(credential_id: str) -> dict[str, JsonValue]:
     """Build the actor of an event Waxtrail records about what a credential did.
 
     Args:
-        credential_id: The id of the API key or workload identity.
+        credential_id: The caller's `key_id`: an API key's or workload identity's id, or a
+            person's user id behind `user:`.
 
     Returns:
-        The actor, whose kind and credential kind say which of the two it is.
+        The actor. A machine's kind and credential kind say which of the two it is; a person
+        is named by user id alone, never by email address.
     """
+    if credential_id.startswith(PERSON_PREFIX):
+        return {"id": credential_id.removeprefix(PERSON_PREFIX), "kind": "user"}
     kind = "workload_identity" if is_identity_id(credential_id) else "api_key"
     return {"id": credential_id, "kind": kind, "credential": {"id": credential_id, "kind": kind}}
 

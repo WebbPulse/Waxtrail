@@ -82,14 +82,18 @@ override_module {
   override_during = plan
   outputs = {
     table_arns = {
-      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
-      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
-      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+      main          = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys      = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits   = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+      org-directory = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-directory"
+      org-members   = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-members"
     }
     table_names = {
-      main        = "waxtrail-staging-main"
-      api-keys    = "waxtrail-staging-api-keys"
-      rate-limits = "waxtrail-staging-rate-limits"
+      main          = "waxtrail-staging-main"
+      api-keys      = "waxtrail-staging-api-keys"
+      rate-limits   = "waxtrail-staging-rate-limits"
+      org-directory = "waxtrail-staging-org-directory"
+      org-members   = "waxtrail-staging-org-members"
     }
   }
 }

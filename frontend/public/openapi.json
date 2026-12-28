@@ -3152,7 +3152,7 @@
           },
           "created_by": {
             "type": "string",
-            "description": "The id of the API key that created it."
+            "description": "The id of the API key that created it, or `user:` and the person's id."
           }
         }
       },
@@ -3298,18 +3298,18 @@
         "properties": {
           "key_id": {
             "type": "string",
-            "description": "The key's id."
+            "description": "The key's id, or `user:` and the person's id."
           },
           "name": {
             "type": "string",
-            "description": "The key's label."
+            "description": "The key's label. Empty for a person."
           },
           "scopes": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "description": "What the key may do."
+            "description": "What the caller may do."
           },
           "organizations": {
             "items": {

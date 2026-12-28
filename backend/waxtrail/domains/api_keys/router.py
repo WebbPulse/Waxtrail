@@ -1,8 +1,10 @@
 """`/v1/api-keys`: the shared `webbpulse.identity.api_key_routes` router, wired to Waxtrail.
 
-The caller is a Waxtrail API key, and the tenant is always that key's own: no route takes a
-tenant id. Managing keys needs `org:manage`, the shared tenancy permission the `owner` and
-`admin` roles hold, and a minted key may carry only scopes its minter already holds. Each
+The caller is a Waxtrail API key or a signed-in person, and the tenant is always the caller's
+own: no route takes a tenant id. Managing keys needs `org:manage`, the shared tenancy
+permission the `owner` and `admin` roles hold. A key may mint only scopes it already holds; a
+person who may manage keys may mint any, and the keys they mint belong to the tenant and
+outlive their membership. Each
 create, rotate and revoke is first recorded as an audit event in the tenant's stream, and the
 key is written or revoked only once that event is stored. Revoking a key also revokes every
 live key it minted and removes the workload identities they registered, so a leaked admin key
@@ -31,7 +33,7 @@ from webbpulse.tenancy import OrgShredded
 
 from waxtrail.domains.api_keys.audit import record_key_event
 from waxtrail.domains.api_keys.lineage import descended_from, minted_by
-from waxtrail.domains.events.auth import Principal, api_key_store, authenticate, workload_store
+from waxtrail.domains.events.auth import GRANTABLE_SCOPES, Principal, api_key_store, authenticate, workload_store
 from waxtrail.domains.events.router import event_store
 from waxtrail.domains.workloads.changes import remove, require_open
 from waxtrail.metrics import METRIC_NAMESPACE, UNRECORDED_METRIC
@@ -46,9 +48,6 @@ if TYPE_CHECKING:
 
 _LOG: Final = logging.getLogger(__name__)
 
-GRANTABLE_SCOPES: Final = frozenset({"events:read", "events:write", "org:manage"})
-"""The scopes a key minted here may carry."""
-
 KEY_KIND: Final = "service"
 """The `webbpulse.identity.api_keys` kind of every key minted here: a machine, not a person."""
 
@@ -60,22 +59,22 @@ STREAM_BUSY_RETRY_SECONDS: Final = 1
 
 
 def key_manager(caller: Annotated[Principal, Depends(authenticate)]) -> ApiKeyPrincipal:
-    """Resolve the bearer key to the principal the shared router manages keys as.
+    """Resolve the caller to the principal the shared router manages keys as.
 
-    The key's scopes double as its permissions, so a key carrying `org:manage` passes the
+    The caller's scopes double as its permissions, so a caller holding `org:manage` passes the
     shared router's default permission check.
 
     Args:
-        caller: The authenticated Waxtrail API key.
+        caller: The authenticated caller.
 
     Returns:
-        A service principal in the key's tenant, recording the key as the creator.
+        A service principal in the key's tenant, recording the caller as the creator.
     """
     return ApiKeyPrincipal(
         tenant_id=caller.tenant_id,
         user_id=f"{KEY_KIND}:{caller.tenant_id}",
         permissions=caller.scopes,
-        scopes=caller.scopes,
+        scopes=caller.grantable,
         kind=KEY_KIND,
         created_by=caller.key_id,
     )

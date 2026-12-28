@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from http.cookies import SimpleCookie
 from typing import TYPE_CHECKING, Final
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from webbpulse.e2e.client import E2EClient
 from webbpulse.e2e.identity import login, logout, mint, refresh
 from webbpulse.identity.local_signer import LocalSigner
+from webbpulse.identity.users import DynamoUsersRepository, User
 
 from e2e.sign_in import (
     IDENTITY_PATH,
@@ -32,6 +34,8 @@ from waxtrail.domains.identity.issuer import (
 from waxtrail.identity_purge_job import handler as purge_deleted_users
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
+
+from .sessions import directory
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -181,12 +185,19 @@ def test_nobody_can_register(anon: E2EClient) -> None:
     assert response.json()["error_code"] == "REGISTRATION_DISABLED"
 
 
-def test_a_signed_in_person_cannot_use_the_audit_api(anon: E2EClient, person: Credentials) -> None:
-    """Every audit route still takes API keys and workload tokens only."""
+def test_a_signed_in_person_uses_the_audit_api_only_with_a_tenant(anon: E2EClient, person: Credentials) -> None:
+    """A real sign-in is refused until the person belongs to a tenant, and then acts as its owner."""
     session = login(anon, person.email, person.password, login_path=LOGIN_PATH, refresh_path=REFRESH_PATH)
+    paths = ("/v1/me", "/v1/events?organization_id=org-1", "/v1/api-keys")
+    for path in paths:
+        assert session.client.get(path).status_code == 403, path
 
-    for path in ("/v1/me", "/v1/events?organization_id=org-1", "/v1/api-keys"):
-        assert session.client.get(path).status_code == 401, path
+    user = DynamoUsersRepository[User](prefix=get_settings().dynamodb_table_prefix).get_by_email(person.email)
+    assert user is not None
+    asyncio.run(directory().create_org(slug="acme-unit", name="Acme", owner_user_id=user.id))
+
+    for path in paths:
+        assert session.client.get(path).status_code == 200, path
 
 
 def test_only_an_admin_token_creates_a_user(anon: E2EClient) -> None:
