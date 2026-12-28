@@ -73,7 +73,7 @@ jobs:
       enforce-page-budget: false
       working-directory: backend
       install-command: uv sync --locked --group e2e
-      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts= --tb=short' || '-o addopts= --tb=short -n 2 --dist loadgroup' }}
+      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts= --tb=short' || '-o addopts= --tb=short -n auto --dist loadgroup' }}
       codeartifact-domain: webbpulse
       read-only-environments: "production,staging"
       terraform-workspaces: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'Waxtrail' || 'Waxtrail-staging' }}
