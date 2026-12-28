@@ -6,6 +6,7 @@ failure without Playwright's call log, because that log quotes the text it was t
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -16,11 +17,29 @@ from webbpulse.e2e.browser import ReadOnlyRouteGuard
 from e2e.isolation_tenants import ORGANIZATION_ID
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from playwright.sync_api import BrowserContext, Locator, Page, Route
     from pydantic import SecretStr
 
-CONSOLE_ORIGIN: Final = "https://app.staging.waxtrail.dev"
-"""Where staging serves the console and, on the same origin, the API it reads."""
+STAGING_CONSOLE_ORIGIN: Final = "https://app.staging.waxtrail.dev"
+"""Where staging serves the console."""
+
+
+def console_origin(environment: Mapping[str, str]) -> str:
+    """Read where the run's console is, which is also the origin it calls the API on.
+
+    Args:
+        environment: The process environment.
+
+    Returns:
+        The origin without a trailing slash, staging's when the run names none.
+    """
+    return environment.get("E2E_WEB_BASE_URL", "").strip().rstrip("/") or STAGING_CONSOLE_ORIGIN
+
+
+CONSOLE_ORIGIN: Final = console_origin(os.environ)
+"""Where the console under test is."""
 
 EVENTS_PATH: Final = f"/organizations/{ORGANIZATION_ID}/events"
 """The event list of the organization both test tenants recorded their seed event under."""
