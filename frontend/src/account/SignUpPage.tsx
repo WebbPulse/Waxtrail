@@ -10,6 +10,7 @@ import { AccountField, AccountForm } from './AccountForm';
 import { explainAccount, needsConfirmation } from './messages';
 import { ResendForm } from './ResendForm';
 import { useSubmission } from './useSubmission';
+import { PRIVACY_PATH, TERMS_PATH } from '../legal/facts';
 
 /** Props of {@link SignUpPage}. */
 export interface SignUpPageProps {
@@ -89,6 +90,10 @@ export function SignUpPage({ onSignedIn }: SignUpPageProps) {
           onChange={setPassword}
         />
       </AccountForm>
+      <p>
+        By creating an account you agree to the <Link to={TERMS_PATH}>Terms of Service</Link>. The{' '}
+        <Link to={PRIVACY_PATH}>Privacy Policy</Link> says what we keep.
+      </p>
       <p>
         Have an account? <Link to="/">Sign in</Link>
       </p>

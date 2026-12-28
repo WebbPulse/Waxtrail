@@ -16,6 +16,7 @@ import {
   KEYS_PATH,
   ORGANIZATION_PATTERN,
 } from './organizations';
+import { LegalLinks } from '../legal/LegalLinks';
 import { SessionContext } from '../session';
 import { useShortcuts } from '../shortcuts';
 import { themeStore } from '../theme-store';
@@ -71,7 +72,8 @@ function OrganizationSwitch({ organizationId, organizations }: OrganizationSwitc
 
 /**
  * Renders the frame around the matched page. The Events link leads back to the
- * organization last open, since the keys page belongs to none.
+ * organization last open, since the keys page belongs to none. An open
+ * organization has no footer, as its list of events has no end to put one at.
  *
  * @param props - Whether the events are samples.
  * @returns The frame.
@@ -138,6 +140,7 @@ export function Layout({ sampleData }: LayoutProps) {
       <main>
         <Outlet />
       </main>
+      {open === null ? <LegalLinks /> : null}
       <ShortcutHelp
         open={helpOpen && session !== null}
         onClose={() => {

@@ -1096,6 +1096,80 @@ kbd {
   gap: 1.5rem;
 }
 
+.wt-legal {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.wt-legal h1 {
+  font-family: var(--wt-font-display);
+  font-size: 2.25rem;
+  font-weight: var(--wt-weight-display);
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+
+.wt-legal h2 {
+  font-size: 1.0625rem;
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-legal section {
+  margin-top: 2rem;
+  scroll-margin-top: 5rem;
+}
+
+.wt-legal p,
+.wt-legal ul {
+  margin-top: 0.75rem;
+}
+
+.wt-legal ul {
+  padding-left: 1.25rem;
+  margin-bottom: 0;
+}
+
+.wt-legal li + li {
+  margin-top: 0.375rem;
+}
+
+.wt-legal strong {
+  font-weight: var(--wt-weight-strong);
+}
+
+.wt-legal a,
+.wt-footer a {
+  color: var(--wp-color-foreground);
+}
+
+.wt-legal-date,
+.wt-footer {
+  color: var(--wp-color-muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.wt-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 1.5rem;
+  border-top: 1px solid var(--wp-color-border);
+  gap: 0 1.5rem;
+}
+
+.wt-footer nav {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.wt-footer a {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+}
+
 .wt-reference-body {
   display: grid;
   align-items: start;

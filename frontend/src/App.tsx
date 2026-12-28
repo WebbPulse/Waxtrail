@@ -24,6 +24,9 @@ import {
   REFERENCE_PATH,
 } from './components/organizations';
 import { SignInPage } from './components/SignInPage';
+import { PRIVACY_PATH, TERMS_PATH } from './legal/facts';
+import { PrivacyPage } from './legal/PrivacyPage';
+import { TermsPage } from './legal/TermsPage';
 import { ApiReferencePage } from './reference/ApiReferencePage';
 import { SessionContext } from './session';
 import { useConsoleSession } from './useConsoleSession';
@@ -39,8 +42,8 @@ export interface AppProps {
 }
 
 /**
- * Renders the console. Everything but the account pages and the API reference
- * needs a session, and a session ends when the API stops accepting its key or
+ * Renders the console. Everything but the account pages, the legal pages and the
+ * API reference needs a session, and a session ends when the API stops accepting its key or
  * its account. The caller supplies the router.
  *
  * @param props - The API origin and the transport.
@@ -57,6 +60,8 @@ export function App({ apiBaseUrl, fetch, sampleData = false }: AppProps) {
           <Routes>
             <Route element={<Layout sampleData={sampleData} />}>
               <Route path={REFERENCE_PATH} element={<ApiReferencePage />} />
+              <Route path={TERMS_PATH} element={<TermsPage />} />
+              <Route path={PRIVACY_PATH} element={<PrivacyPage />} />
               <Route path={VERIFY_EMAIL_PATH} element={<VerifyEmailPage />} />
               <Route path={RESET_PASSWORD_PATH} element={<ResetPasswordPage />} />
               {session ? (
