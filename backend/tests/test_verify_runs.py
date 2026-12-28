@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from webbpulse.ratelimit import FAILED_CLOSED_RETRY_SECONDS
 
 from waxtrail.db import repository
 from waxtrail.domains.events.router import event_store
@@ -403,6 +404,15 @@ def test_starting_runs_is_rate_limited_per_tenant(app_client: TestClient, monkey
     assert limited.status_code == 429
     assert int(limited.headers["Retry-After"]) > 0
     assert advance(app_client, bearer(TENANT_B, READ)).status_code == 200
+
+
+@pytest.mark.usefixtures("unreachable_rate_limits")
+def test_a_run_is_refused_when_the_rate_limit_cannot_be_counted(app_client: TestClient) -> None:
+    """The caller is told to ask again shortly."""
+    refused = advance(app_client, bearer(TENANT_A, READ))
+
+    assert refused.status_code == 429
+    assert 0 < int(refused.headers["Retry-After"]) <= FAILED_CLOSED_RETRY_SECONDS
 
 
 def test_a_shredded_tenants_runs_are_closed(app_client: TestClient) -> None:

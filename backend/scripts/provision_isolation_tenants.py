@@ -24,15 +24,13 @@ from webbpulse.tenancy.core import new_org_id
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from e2e.isolation_tenants import STAGING_SSM_PREFIX, TENANT_PARAMETERS, seed_event
+from e2e.local_tenants import ADMIN_SCOPES
 
 if TYPE_CHECKING:
     from webbpulse.identity.api_keys import ApiKeyStore
 
 TABLE_PREFIX: Final = "waxtrail-staging"
 """The staging tables' name prefix."""
-
-ADMIN_SCOPES: Final = ("org:manage", "events:read", "events:write")
-"""The scopes of a test tenant's key: every scope the suite's reads and the seed event need."""
 
 
 class Parameters(Protocol):

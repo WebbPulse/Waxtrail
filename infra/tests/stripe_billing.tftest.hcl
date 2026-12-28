@@ -58,6 +58,25 @@ override_data {
 }
 
 override_module {
+  target          = module.identity
+  override_during = plan
+  outputs = {
+    active_signing_key_arn = "arn:aws:kms:us-west-2:123456789012:key/33333333-3333-3333-3333-333333333333"
+    identity_environment = {
+      IDENTITY_ISSUER = "https://api.staging.waxtrail.dev/v1/identity"
+    }
+  }
+}
+
+override_module {
+  target          = module.identity_users
+  override_during = plan
+  outputs = {
+    table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
+  }
+}
+
+override_module {
   target          = module.tenant_foundation
   override_during = plan
   outputs = {

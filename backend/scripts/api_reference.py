@@ -86,8 +86,26 @@ class Operation:
     success: str = "The request succeeded."
 
 
-INTERNAL: Final = frozenset({("get", "/"), ("get", "/health")})
-"""Routes that serve our own monitoring and stay out of the reference."""
+SIGN_IN: Final = frozenset(
+    {
+        ("get", "/v1/identity/oauth/providers"),
+        ("get", "/v1/identity/passkeys/availability"),
+        ("get", "/v1/identity/sessions"),
+        ("post", "/v1/identity/login"),
+        ("post", "/v1/identity/logout"),
+        ("post", "/v1/identity/logout-all"),
+        ("post", "/v1/identity/password"),
+        ("post", "/v1/identity/refresh"),
+        ("post", "/v1/identity/register"),
+        ("post", "/v1/identity/sessions/revoke-others"),
+        ("post", "/v1/identity/step-up"),
+        ("delete", "/v1/identity/sessions/{family_id}"),
+    }
+)
+"""Routes that sign people in to the console, which no API key reaches."""
+
+INTERNAL: Final = frozenset({("get", "/"), ("get", "/health")}) | SIGN_IN
+"""Routes that serve our own monitoring and console, and stay out of the reference."""
 
 OPERATIONS: Final[Mapping[tuple[str, str], Operation]] = {
     ("post", "/v1/events"): Operation(
@@ -299,6 +317,7 @@ OPERATIONS: Final[Mapping[tuple[str, str], Operation]] = {
         success="The token.",
         errors={
             401: "The proof is not valid, or no identity trusts it. The answer does not say which.",
+            403: "The request came through the console's address. Send it to the API's own address.",
             422: MALFORMED,
             429: "This address made more than 60 requests in a minute. Wait for the seconds in `Retry-After`.",
             503: "The proof could not be checked. Try again.",

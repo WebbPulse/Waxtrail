@@ -1,4 +1,4 @@
-"""The console on staging, driven in a real browser as a dedicated test tenant.
+"""The console, driven in a real browser as a dedicated test tenant, on staging or a local stack.
 
 A test tenant signs in with a key created for the run that can only read events, sees its seeded
 event, opens it and checks the whole chain. The browser context refuses every write to the API,
@@ -27,9 +27,9 @@ from e2e.console_page import (
     is_console_api_call,
     refuse_writes,
 )
-from e2e.isolation_tenants import TENANT_PARAMETERS
+from e2e.isolation_tenants import TENANT_PARAMETERS, record_own_values_once
 from e2e.reader_key import temporary_reader
-from e2e.tenant_credentials import read_credential, ssm_prefix
+from e2e.tenant_credentials import tenant_credential
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -52,9 +52,10 @@ UNKNOWN_KEY: Final = SecretStr("not-a-waxtrail-key")
 
 @pytest.fixture(scope="session")
 def reader_key(anon: E2EClient, boto3_session: boto3.session.Session) -> Iterator[SecretStr]:
-    """A key for this run that can only read a test tenant's events, or skip outside staging.
+    """A key for this run that can only read a test tenant's events, or skip in production.
 
-    The tenant's stored key creates and revokes it, and goes no further than this fixture.
+    The tenant's own key creates and revokes it, and goes no further than this fixture. The tenant's
+    seed event is recorded first where it is missing, which is only on a fresh local stack.
 
     Args:
         anon: The plugin's gated client with no identity.
@@ -63,9 +64,10 @@ def reader_key(anon: E2EClient, boto3_session: boto3.session.Session) -> Iterato
     Yields:
         The key.
     """
-    prefix = ssm_prefix()
-    stored = read_credential(boto3_session.client("ssm"), f"{prefix}/{TENANT_PARAMETERS[0]}").api_key
-    with temporary_reader(anon.unrecorded(stored.get_secret_value())) as key:
+    tenant = tenant_credential(TENANT_PARAMETERS[0], boto3_session)
+    admin = anon.unrecorded(tenant.api_key.get_secret_value())
+    record_own_values_once(admin, tenant.tenant_id)
+    with temporary_reader(admin) as key:
         yield key
 
 
@@ -79,17 +81,18 @@ def console_context(
         reader_key: Requested first, so the case skips before a browser context opens.
         browser: The run's browser.
         e2e_env: The run's environment.
-        gate_cookies: The staging gate's session cookies.
+        gate_cookies: The staging gate's session cookies, or None on a local stack, which has no gate.
 
     Yields:
         The context, signed out of the console.
     """
     _ = reader_key
-    if gate_cookies is None:
+    if gate_cookies is None and not e2e_env.is_local:
         pytest.fail("Staging gates the console, but the run has no gate cookies.")
     context = browser.new_context(base_url=CONSOLE_ORIGIN, viewport=VIEWPORT)
     context.set_default_timeout(e2e_env.browser_timeout_ms)
-    context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
+    if gate_cookies is not None:
+        context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
     refuse_writes(context)
     try:
         yield context

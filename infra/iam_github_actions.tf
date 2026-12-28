@@ -26,6 +26,16 @@ locals {
 }
 
 locals {
+  github_actions_sign_in_statements = local.identity_ephemeral_users_enabled ? [
+    {
+      sid       = "E2ESignStagingAdminToken"
+      actions   = ["kms:GetPublicKey", "kms:Sign"]
+      resources = [module.identity[0].active_signing_key_arn]
+    },
+  ] : []
+}
+
+locals {
   artifacts_account_id = "432410731887"
 
   codeartifact_domain_arn = "arn:aws:codeartifact:${var.aws_region}:${local.artifacts_account_id}:domain/webbpulse"
@@ -110,7 +120,7 @@ module "github_actions_role" {
       actions   = ["lambda:InvokeFunction"]
       resources = ["${module.api_lambda.function_arn}:*"]
     },
-  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_isolation_statements, local.github_actions_lambda_artifact_statements)
+  ], local.github_actions_codeartifact_statements, local.github_actions_e2e_statements, local.github_actions_gate_statements, local.github_actions_isolation_statements, local.github_actions_sign_in_statements, local.github_actions_lambda_artifact_statements)
 
   spa_deploy = local.console_enabled ? {
     bucket_arns       = module.console[*].bucket_arn

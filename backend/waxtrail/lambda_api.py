@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from webbpulse import composition
+from webbpulse.ratelimit import require_rate_limit_table
 
 from waxtrail.settings import get_settings
 from waxtrail.wiring import SERVICE_NAME_TEMPLATE, build_app
@@ -28,7 +29,11 @@ def _build(_served: composition.Domain) -> FastAPI:
 
     Returns:
         The built FastAPI application.
+
+    Raises:
+        RateLimitTableUnavailableError: When the deployed function cannot use its `rate-limits` table.
     """
+    require_rate_limit_table()
     return build_app()
 
 

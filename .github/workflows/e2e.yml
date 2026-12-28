@@ -9,7 +9,7 @@ on:
         required: false
         default: ""
   workflow_run:
-    workflows: [Deploy Backend]
+    workflows: [Deploy Backend, Deploy Frontend]
     types: [completed]
     branches: [main, staging]
   push:
@@ -31,16 +31,30 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Dispatch this workflow on staging for the deployed commit
+      - name: Dispatch this workflow on staging once every deploy of the commit is done
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: gh workflow run e2e.yml --ref staging -f sha="$HEAD_SHA"
+        run: |
+          deploy_result() {
+            gh run list --workflow "$1" --branch staging --commit "$HEAD_SHA" --limit 1 --json status,conclusion \
+              --jq '.[0] | if . == null then "absent" elif .status != "completed" then "running" else .conclusion end'
+          }
+          backend="$(deploy_result "Deploy Backend")"
+          frontend="$(deploy_result "Deploy Frontend")"
+          echo "Deploy Backend: ${backend}. Deploy Frontend: ${frontend}."
+          if [ "$backend" != "success" ]; then
+            echo "No finished backend deploy on this commit, so there is no suite to start."
+          elif [ "$frontend" != "success" ] && [ "$frontend" != "absent" ]; then
+            echo "The console deploy has not succeeded. The suite starts when it does."
+          else
+            gh workflow run e2e.yml --ref staging -f sha="$HEAD_SHA"
+          fi
 
   e2e:
     name: Verify the deployed environment
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_branch != 'staging'
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch != 'staging' && github.event.workflow_run.name == 'Deploy Backend')
     permissions:
       contents: read
       actions: read
@@ -59,7 +73,7 @@ jobs:
       enforce-page-budget: false
       working-directory: backend
       install-command: uv sync --locked --group e2e
-      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts= --tb=short' || '-o addopts= --tb=short -n 2 --dist loadgroup' }}
+      pytest-args: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '-o addopts= --tb=short' || '-o addopts= --tb=short -n auto --dist loadgroup' }}
       codeartifact-domain: webbpulse
       read-only-environments: "production,staging"
       terraform-workspaces: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'Waxtrail' || 'Waxtrail-staging' }}
@@ -68,6 +82,9 @@ jobs:
       gate-signing-key-ssm-parameter: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && '/waxtrail-staging/access-gate/signing-private-key' || '' }}
       gate-key-pair-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'K3UQXGIHMAHYP1' || '' }}
       gate-cookie-domain: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'staging.waxtrail.dev' || '' }}
+      kms-key-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'alias/waxtrail-staging-identity-signing' || '' }}
+      issuer: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'https://api.staging.waxtrail.dev/v1/identity' || '' }}
+      audience: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'waxtrail-staging-api' || '' }}
       api-id: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && 'tjy6a6cmw9' || 'tyqlcxcbg9' }}
       access-log-group: ${{ (github.event.workflow_run.head_branch || github.ref_name) == 'main' && '/aws/apigateway/waxtrail-production-api' || '/aws/apigateway/waxtrail-staging-api' }}
       web-base-url: ${{ (github.event.workflow_run.head_branch || github.ref_name) != 'main' && 'https://app.staging.waxtrail.dev' || '' }}

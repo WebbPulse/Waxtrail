@@ -113,17 +113,20 @@ function isOnRow(): boolean {
 
 /**
  * Gives the focus back to the list once an event closes. A row that already has
- * it keeps it. The page scrolls to the row only where the event had replaced the
- * list, since beside it the list is still where the reader left it.
+ * it keeps it, and is brought back into view if the list moved it out when it
+ * widened. Otherwise the page scrolls to the row only where the event had
+ * replaced the list, since beside it the list is still where the reader left it.
  *
  * @param seq - The event that closed.
  */
 function returnToRow(seq: number): void {
-  if (!isOnRow()) {
-    document
-      .querySelector<HTMLElement>(`[data-seq='${String(seq)}'] button`)
-      ?.focus({ preventScroll: !window.matchMedia(ONE_PANE_QUERY).matches });
+  if (isOnRow()) {
+    document.activeElement?.scrollIntoView({ block: 'nearest' });
+    return;
   }
+  document
+    .querySelector<HTMLElement>(`[data-seq='${String(seq)}'] button`)
+    ?.focus({ preventScroll: !window.matchMedia(ONE_PANE_QUERY).matches });
 }
 
 /** Props of {@link OpenEvent}. */
@@ -400,6 +403,7 @@ export function EventsPage() {
           )
         ) : null}
         <EventList
+          hasOlder={hasMore}
           events={events}
           selectedSeq={selectedSeq}
           zone={zone}

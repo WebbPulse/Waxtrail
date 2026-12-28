@@ -12,12 +12,14 @@ import {
   type ApiKey,
   type AuditEvent,
   type CheckRun,
+  type DayProof,
   type EventExport,
   type ExportError,
   type Outcome,
   type Verification,
 } from '../api/schemas';
 import { computeHash, GENESIS_HASH } from '../viewer/hash';
+import { leafHash, nodeHash } from '../viewer/merkle';
 
 /** The organization the sample events belong to. */
 export const SAMPLE_ORGANIZATION = 'org_northwind';
@@ -525,6 +527,43 @@ export function createSampleFetch({
   }
 
   /**
+   * Proves an organization is in a past day's root, in a made-up tree of two leaves.
+   *
+   * @param events - The organization's events, newest first.
+   * @param organization - The organization.
+   * @param day - The UTC day.
+   * @returns The proof, or a 404 when the day has no root that covers the organization.
+   */
+  async function prove(
+    events: readonly AuditEvent[],
+    organization: string,
+    day: string,
+  ): Promise<Response> {
+    const anchored = events.find((event) => event.received_at.slice(0, 10) <= day);
+    if (!anchored || day >= new Date(NEWEST).toISOString().slice(0, 10)) {
+      return json({ detail: 'No signed root for that day covers this stream.' }, 404);
+    }
+    const leaf = {
+      tenant_id: 'tenant_sample',
+      organization_id: organization,
+      seq: anchored.seq,
+      hash: anchored.hash,
+    };
+    const neighbour = sampleHash(77);
+    const body: DayProof = {
+      organization_id: organization,
+      proof: { date: day, tree_size: 2, leaf_index: 1, leaf, path: [neighbour] },
+      statement: {
+        date: day,
+        tree_size: 2,
+        root_hash: await nodeHash(neighbour, await leafHash(leaf)),
+        computed_at: new Date(Date.parse(day) + 88_200_000).toISOString(),
+      },
+    };
+    return json(body);
+  }
+
+  /**
    * Lists the recorded checks of an organization, newest first.
    *
    * @param query - The request's search parameters.
@@ -640,6 +679,12 @@ export function createSampleFetch({
     const [, seq] = /^\/v1\/events\/(\d+)$/.exec(url.pathname) ?? [];
     if (seq !== undefined) {
       return read(await chain, Number(seq));
+    }
+    const [, proved] = /^\/v1\/streams\/([^/]+)\/proof$/.exec(url.pathname) ?? [];
+    if (proved !== undefined) {
+      const organization = decodeURIComponent(proved);
+      const events = (await chains.get(organization)) ?? [];
+      return prove(events, organization, url.searchParams.get('date') ?? '');
     }
     if (url.pathname === '/v1/facets') {
       return facets(await chain);
