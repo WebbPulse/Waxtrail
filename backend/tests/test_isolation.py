@@ -472,6 +472,7 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
             method="DELETE",
             path="/v1/identity/sessions/{family_id}",
             seed=lambda _: SeededResource(path_params={"family_id": "any-session"}),
+            denied=frozenset({401}),
             owner_statuses=frozenset({401}),
         ),
     )
