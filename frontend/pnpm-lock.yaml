@@ -200,6 +200,9 @@ importers:
       '@webbpulse/app-shell':
         specifier: 0.7.0
         version: 0.7.0(react-router-dom@7.18.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+      '@webbpulse/auth':
+        specifier: 0.45.1
+        version: 0.45.1(@webbpulse/api-client@0.36.2(react@19.3.1))(react-router-dom@7.18.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
       '@webbpulse/config':
         specifier: 0.14.2
         version: 0.14.2
@@ -1182,6 +1185,18 @@ packages:
       react: ^18.0.0 || ^19.0.0
       react-router-dom: ^7.0.0
     peerDependenciesMeta:
+      react-router-dom:
+        optional: true
+
+  '@webbpulse/auth@0.45.1':
+    resolution: {integrity: sha512-sn3D6fTrrRPNxJTx2JUfouZYSppiIU2JAQrG9pt7Dstk/3cC127XTdsMkHu5wM4QQDO+/O+yr/AD8m8KmyGhRg==}
+    peerDependencies:
+      '@webbpulse/api-client': '>=0.27.0 <1'
+      react: ^18.0.0 || ^19.0.0
+      react-router-dom: ^7.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
       react-router-dom:
         optional: true
 
@@ -3070,6 +3085,13 @@ snapshots:
     dependencies:
       react: 19.3.1
     optionalDependencies:
+      react-router-dom: 7.18.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+
+  '@webbpulse/auth@0.45.1(@webbpulse/api-client@0.36.2(react@19.3.1))(react-router-dom@7.18.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@webbpulse/api-client': 0.36.2(react@19.3.1)
+    optionalDependencies:
+      react: 19.3.1
       react-router-dom: 7.18.7(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
 
   '@webbpulse/config@0.14.2': {}
