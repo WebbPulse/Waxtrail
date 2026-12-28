@@ -72,6 +72,9 @@ override_module {
   target          = module.identity_users
   override_during = plan
   outputs = {
+    stream_arns = {
+      users = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users/stream/2026-01-01T00:00:00.000"
+    }
     table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
   }
 }

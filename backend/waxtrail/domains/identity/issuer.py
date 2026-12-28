@@ -91,8 +91,8 @@ def build_issuer_routers(settings: Settings) -> list[APIRouter]:
 
     A deployed function without an issuer serves none, so code that ships before its
     Terraform, or an environment with no domain, keeps every other route working. The
-    package's user purge route is left out: it takes no credential, and nothing sends it
-    events until the users table has a stream.
+    package's user purge route is left out: it takes no credential, and `identity_purge_job`
+    does that work straight from the users table's stream.
 
     Args:
         settings: The application settings naming the environment, table prefix and endpoint.

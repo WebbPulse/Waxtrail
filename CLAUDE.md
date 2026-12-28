@@ -166,6 +166,11 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   to 400 MB. `GET /v1/exports/{export_id}` answers a 15-minute presigned URL.
   The files are plaintext under SSE-S3 and expire after a day; a shredded
   tenant gets 403
+- **Identity purge**: deleting a user removes one row; the users table's
+  `KEYS_ONLY` stream invokes `waxtrail-<env>-identity-purge`
+  (`waxtrail.identity_purge_job`, same zip, own role), which deletes the user's
+  password, sessions and other sign-in rows. One-time tokens (a day) and the
+  sign-in attempt log (30 days) are left to their TTL
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
   (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory

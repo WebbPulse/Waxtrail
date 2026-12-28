@@ -70,6 +70,13 @@ module "identity" {
 
   enable_mfa_encryption_key = false
 
+  users_stream_enabled                  = true
+  users_table_stream_arn                = module.identity_users[0].stream_arns["users"]
+  users_stream_lwa_pass_through_enabled = false
+  identity_function_name                = module.identity_purge_lambda[0].function_name
+
+  additional_identity_roles = local.identity_purge_roles
+
   point_in_time_recovery = true
   deletion_protection    = var.environment == "production"
 
@@ -90,7 +97,8 @@ module "identity_users" {
         { name = "id", type = "S" },
         { name = "email_lower", type = "S" },
       ]
-      hash_key = "id"
+      hash_key         = "id"
+      stream_view_type = "KEYS_ONLY"
       global_secondary_indexes = [
         { name = "email_lower-index", hash_key = "email_lower" },
       ]
