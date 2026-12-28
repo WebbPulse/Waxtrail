@@ -185,17 +185,17 @@ function onVerify(answer: (query: URLSearchParams) => Promise<Response> | null) 
 /**
  * Stands in for the browser's scroll observer.
  *
- * @returns A function that scrolls to the end of the list.
+ * @returns A function that scrolls the end of the list into view, or out of it.
  */
-function watchListEnd(): () => void {
-  let reachEnd: () => void = () => undefined;
+function watchListEnd(): (inView?: boolean) => void {
+  let reachEnd: (inView: boolean) => void = () => undefined;
   vi.stubGlobal(
     'IntersectionObserver',
     class {
       constructor(callback: IntersectionObserverCallback) {
-        reachEnd = () => {
+        reachEnd = (inView) => {
           callback(
-            [{ isIntersecting: true } as IntersectionObserverEntry],
+            [{ isIntersecting: inView } as IntersectionObserverEntry],
             this as unknown as IntersectionObserver,
           );
         };
@@ -205,8 +205,8 @@ function watchListEnd(): () => void {
       disconnect(): void {}
     },
   );
-  return () => {
-    reachEnd();
+  return (inView = true) => {
+    reachEnd(inView);
   };
 }
 
@@ -536,6 +536,9 @@ describe('events', () => {
       await waitForListEndTrigger();
       act(() => {
         reachEnd();
+      });
+      act(() => {
+        reachEnd(false);
       });
       await waitFor(() => {
         expect(screen.getAllByRole('listitem')).toHaveLength(loaded);
