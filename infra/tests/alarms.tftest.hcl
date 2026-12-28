@@ -70,6 +70,9 @@ override_module {
   target          = module.identity_users
   override_during = plan
   outputs = {
+    stream_arns = {
+      users = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users/stream/2026-01-01T00:00:00.000"
+    }
     table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
   }
 }
@@ -180,9 +183,10 @@ run "every_alarm_notifies_someone" {
         aws_cloudwatch_metric_alarm.daily_root_failures,
         aws_cloudwatch_metric_alarm.export_failures,
         aws_cloudwatch_metric_alarm.unrecorded_key_revocations,
+        aws_cloudwatch_metric_alarm.identity_purge_failures[0],
       ] : alarm.alarm_actions == toset([module.alarms.sns_topic_arn])
     ])
-    error_message = "Checkpoint, daily root, export and unrecorded revocation alarms must publish to the alarm topic."
+    error_message = "Checkpoint, daily root, export, unrecorded revocation and identity purge alarms must publish to the alarm topic."
   }
 
   assert {
