@@ -206,8 +206,12 @@ run "staging_routes_sign_in_once_it_has_a_hostname" {
       "POST /v1/identity/step-up",
       "POST /v1/identity/e2e/users",
       "DELETE /v1/identity/e2e/users/{user_id}",
+      "POST /v1/identity/verify-email",
+      "POST /v1/identity/verify-email/confirm",
+      "POST /v1/identity/reset",
+      "POST /v1/identity/reset/confirm",
     ])
-    error_message = "API Gateway must route exactly the sign-in endpoints the issuer serves, and the e2e user routes on staging."
+    error_message = "API Gateway must route exactly the sign-in endpoints the issuer serves, and the e2e user and email routes on staging."
   }
 
   assert {

@@ -99,8 +99,12 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   is the same 401, whether the proof is bad or the identity unknown), and
   `/v1/identity/*` (the shared `webbpulse.identity` issuer in
   `domains/identity/issuer.py`: password sign-in, refresh, sign-out and sessions for
-  console users. Registration, passkeys and TOTP are off, the refresh cookie is
-  host-only on that path. Staging alone
+  console users. Passkeys and TOTP are off, the refresh cookie is
+  host-only on that path. Registration, email confirmation and password reset are served
+  only where `IDENTITY_EMAIL_FROM` is set, never in production until accounts have plans
+  and caps; confirming an address opens the person's own tenant (`domains/identity/hooks.py`).
+  Staging can mail only `e2e-mail+<label>@staging.waxtrail.dev`, stored for a day
+  (`infra/staging_inbound_mail.tf`). Staging alone
   serves `/v1/identity/e2e/users`, which creates the user the e2e run signs in as).
   Every route above that takes an API key, except `POST /v1/events`, also takes a
   signed-in person's access token (`domains/identity/membership.py`): their one tenant

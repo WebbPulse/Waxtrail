@@ -1,9 +1,9 @@
 """Fixtures the `webbpulse.e2e` plugin cannot know about Waxtrail.
 
 The OpenAPI document is built from the same factory the deployed function uses, so it
-describes exactly the commit under test. No API route accepts a signed-in person yet, so
-every shared case that signs in, mints a token or writes is skipped in every environment.
-`test_sign_in.py` covers the issuer itself.
+describes exactly the commit under test. The shared cases that sign in, mint a token or write
+expect a standing user, which Waxtrail does not keep, so they are skipped in every environment.
+`test_sign_in.py` and `test_registration.py` cover the issuer with users made for the run.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ DOCUMENT_ENVIRONMENT: Final = {
 }
 """Settings that let the app factory build without AWS."""
 
-NO_SIGN_IN_REASON: Final = "No API route accepts a signed-in person yet; test_sign_in.py covers the issuer."
+NO_SIGN_IN_REASON: Final = "Waxtrail keeps no standing user; test_sign_in.py and test_registration.py cover the issuer."
 
 SIGN_IN_FIXTURES: Final = frozenset(
     {"api", "user_session", "stepped_up_session", "credentials", "ephemeral_user", "admin_mint_token", "minted_subject"}

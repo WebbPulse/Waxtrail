@@ -12,8 +12,8 @@ from e2e.sign_in import (
     LOGIN_PATH,
     LOGOUT_PATH,
     REFRESH_PATH,
-    REGISTER_PATH,
     SESSIONS_PATH,
+    expect,
     require_staging,
     sign_admin_token,
     temporary_user,
@@ -22,7 +22,6 @@ from e2e.sign_in import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    import httpx
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
     from webbpulse.e2e.ephemeral import Credentials
@@ -46,18 +45,6 @@ def person(e2e_env: E2EEnvironment, anon: E2EClient, request: pytest.FixtureRequ
         anon, run_id=f"{e2e_env.run_id}-sign-in", admin_token=sign_admin_token(e2e_env, kms)
     ) as credentials:
         yield credentials
-
-
-def expect(action: str, response: httpx.Response, status: HTTPStatus) -> None:
-    """Fail on any other status, naming only the status so no token reaches the report.
-
-    Args:
-        action: What was tried.
-        response: The answer.
-        status: The status it should have.
-    """
-    if response.status_code != status:
-        pytest.fail(f"{action} answered {response.status_code}, not {status.value}.", pytrace=False)
 
 
 def test_a_person_signs_in_refreshes_and_signs_out(anon: E2EClient, person: Credentials) -> None:
@@ -90,14 +77,3 @@ def test_a_wrong_password_is_refused(anon: E2EClient, person: Credentials) -> No
     expect("The wrong password", response, HTTPStatus.UNAUTHORIZED)
     if "set-cookie" in response.headers:
         pytest.fail("A refused sign-in set a cookie.", pytrace=False)
-
-
-def test_nobody_can_register(e2e_env: E2EEnvironment, anon: E2EClient) -> None:
-    """Registration answers that it is not available."""
-    require_staging(e2e_env)
-
-    response = anon.post(REGISTER_PATH, json={"email": "nobody@e2e.invalid", "password": "Not-registered-1234"})
-
-    expect("Registering", response, HTTPStatus.FORBIDDEN)
-    if response.json().get("error_code") != "REGISTRATION_DISABLED":
-        pytest.fail("The refusal came from something other than the issuer.", pytrace=False)
