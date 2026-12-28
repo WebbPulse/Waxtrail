@@ -225,9 +225,9 @@ def limited_exporter(
 )
 def create_export(
     request: ExportRequest,
+    principal: Annotated[Principal, Depends(limited_exporter)],
     store: Annotated[ExportStore, Depends(export_store)],
     dispatch: Annotated[ExportDispatcher, Depends(export_dispatcher)],
-    principal: Annotated[Principal, Depends(limited_exporter)],
 ) -> ExportResponse:
     """Start an export of one organization's events, newest first, narrowed by any of the filters.
 
@@ -236,9 +236,9 @@ def create_export(
 
     Args:
         request: The filters and the file format.
+        principal: The caller; its tenant is the only one read.
         store: The export store.
         dispatch: Starts the worker.
-        principal: The caller; its tenant is the only one read.
 
     Returns:
         The pending export, to poll at `GET /v1/exports/{export_id}`.
