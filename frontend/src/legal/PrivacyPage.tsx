@@ -68,14 +68,17 @@ export function PrivacyPage() {
       <LegalSection heading="4. How events are protected">
         <p>
           Each account&apos;s events are sealed with an encryption key made for that account. The
-          sealed part holds the payload, the before and after values, the context, the reason, and
-          the actor&apos;s name, source and IP address, and the target&apos;s label.
+          sealed part holds the payload, the before and after values, the context, the reason, the
+          names of the actor and of anyone they worked on behalf of, the actor&apos;s source and IP
+          address, and the target&apos;s label.
         </p>
         <p>
-          The rest is not sealed under that key, because searching and checking the log depends on
-          it: the time, the action, the organization id, the ids and types of the actor and target,
-          the id of anyone the actor worked on behalf of, the environment, the correlation id, and
-          the id of the credential used. It is encrypted at rest with the rest of the database.
+          Everything else in an event is not sealed under that key, because searching and checking
+          the log depends on it. That covers the time, the action, the outcome and whether it was a
+          dry run; every id and type, for the organization, the actor and its parent, anyone it
+          worked on behalf of, the credential and the target; the actor&apos;s sign-in methods; the
+          target&apos;s version; and the environment, correlation id and idempotency key. It is
+          encrypted at rest with the rest of the database.
         </p>
       </LegalSection>
 

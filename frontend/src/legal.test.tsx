@@ -87,6 +87,17 @@ describe.each(PAGES)('%s', (path, title, link) => {
   });
 });
 
+describe('the privacy policy', () => {
+  it('says that everything it does not list as sealed is not sealed', () => {
+    open('/privacy');
+    const text = screen.getByRole('article').textContent;
+    expect(text).toContain('Everything else in an event is not sealed');
+    for (const field of ['outcome', 'sign-in methods', 'correlation id', 'idempotency key']) {
+      expect(text).toContain(field);
+    }
+  });
+});
+
 describe('the footer', () => {
   it('shows on the keys page and leaves the list of events alone', async () => {
     open(`/organizations/${SAMPLE_ORGANIZATION}/events`);
