@@ -29,12 +29,14 @@ from waxtrail.domains.identity.issuer import (
     build_identity_settings,
     build_issuer_routers,
 )
+from waxtrail.identity_purge_job import handler as purge_deleted_users
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from mypy_boto3_dynamodb.service_resource import DynamoDBServiceResource
     from webbpulse.e2e.ephemeral import Credentials
 
 RUN_ID: Final = "unit"
@@ -200,8 +202,26 @@ def test_the_user_routes_are_off_unless_asked_for(client: TestClient) -> None:
     assert client.post(RUN_USERS_PATH, json={}).status_code == 404
 
 
+def test_deleting_a_person_who_signed_in_leaves_no_password_or_session(
+    anon: E2EClient, dynamodb_resource: DynamoDBServiceResource
+) -> None:
+    """Deleting the user removes one row; the purge worker removes what signing in left."""
+    prefix = get_settings().dynamodb_table_prefix
+    credentials = dynamodb_resource.Table(f"{prefix}-credentials")
+    sessions = dynamodb_resource.Table(f"{prefix}-refresh-tokens")
+    with temporary_user(anon, run_id=RUN_ID, admin_token=admin_token("admin")) as created:
+        login(anon, created.email, created.password, login_path=LOGIN_PATH, refresh_path=REFRESH_PATH)
+        (credential,) = credentials.scan()["Items"]
+    assert credentials.scan()["Count"] == sessions.scan()["Count"] == 1
+
+    record = {"eventID": "1", "eventName": "REMOVE", "dynamodb": {"Keys": {"id": {"S": credential["user_id"]}}}}
+    purge_deleted_users({"Records": [record]}, None)
+
+    assert credentials.scan()["Count"] == sessions.scan()["Count"] == 0
+
+
 def test_the_purge_route_is_not_served(client: TestClient) -> None:
-    """The package's purge route takes no credential, so it stays off until something needs it."""
+    """The package's purge route takes no credential, and the purge worker does its job."""
     assert client.post("/events", json={"Records": []}).status_code == 404
 
 
