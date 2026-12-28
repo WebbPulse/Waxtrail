@@ -1,5 +1,5 @@
 /**
- * The top bar's menu about the key the console is signed in with.
+ * The top bar's menu about who the console is signed in as.
  */
 
 import { Badge, Button, Menu, MenuItem, MenuLabel, MenuSeparator } from '@webbpulse/ui';
@@ -20,21 +20,25 @@ export interface KeyMenuProps {
 }
 
 /**
- * Names the key, its scopes and the open organization, and warns when the key
+ * Names the key or the account, its scopes and the open organization, and warns when the key
  * can do more than read. It never shows any part of the secret.
  *
  * @param props - The open organization and the shortcuts handler.
  * @returns The menu and the button that opens it.
  */
 export function KeyMenu({ organizationId, onShowShortcuts, triggerRef }: KeyMenuProps) {
-  const { identity, signOut } = useSession();
+  const { account, identity, signOut } = useSession();
   const navigate = useNavigate();
-  const name = identity.name === '' ? 'Unnamed key' : identity.name;
-  const risky = canChangeData(identity);
+  const name = account
+    ? (account.email ?? 'Your account')
+    : identity.name === ''
+      ? 'Unnamed key'
+      : identity.name;
+  const risky = account === null && canChangeData(identity);
   return (
     <Menu
       align="end"
-      label="API key"
+      label={account ? 'Account' : 'API key'}
       className="wt-key-menu"
       trigger={
         <Button ref={triggerRef} variant="ghost" size="sm" className="wt-key-trigger">
@@ -43,7 +47,9 @@ export function KeyMenu({ organizationId, onShowShortcuts, triggerRef }: KeyMenu
         </Button>
       }
     >
-      <MenuLabel>Signed in with {name}</MenuLabel>
+      <MenuLabel>
+        Signed in {account ? 'as' : 'with'} {name}
+      </MenuLabel>
       <MenuLabel>Scopes: {identity.scopes.join(', ')}</MenuLabel>
       {organizationId === null ? null : <MenuLabel>Organization: {organizationId}</MenuLabel>}
       {risky ? (

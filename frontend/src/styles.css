@@ -1029,8 +1029,32 @@ kbd {
   line-height: 1.15;
 }
 
-.wt-sign-in > p {
+.wt-sign-in > p,
+.wt-key-form > p {
   color: var(--wp-color-muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.wt-sign-in > p[role='status'] {
+  color: var(--wp-color-foreground);
+}
+
+.wt-account-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.wt-account-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.wt-key-form {
+  margin-top: 1rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--wp-color-border);
 }
 
 .wt-sign-in a,

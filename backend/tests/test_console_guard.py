@@ -102,3 +102,19 @@ def test_the_console_browser_reads_the_api_and_never_writes(method: str, url: st
     context = WrappingContext()
     refuse_writes(cast("BrowserContext", context))
     assert context.send(method, url) == outcomes
+
+
+@pytest.mark.parametrize(
+    ("url", "outcomes"),
+    [
+        (f"{API_PREFIX}identity/register", []),
+        (f"{API_PREFIX}events", ["blockedbyclient"]),
+        (f"{API_PREFIX}api-keys", ["blockedbyclient"]),
+        (f"{API_PREFIX}identity-lookalike", ["blockedbyclient"]),
+    ],
+)
+def test_an_account_case_writes_to_the_identity_routes_only(url: str, outcomes: list[str]) -> None:
+    """Managing an account is let through; events and keys stay read-only."""
+    context = WrappingContext()
+    refuse_writes(cast("BrowserContext", context), allow_account=True)
+    assert context.send("POST", url) == outcomes

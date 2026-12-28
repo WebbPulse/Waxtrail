@@ -20,12 +20,11 @@ from playwright.sync_api import expect
 from pydantic import SecretStr
 
 from e2e.console_page import (
-    CONSOLE_ORIGIN,
     EVENTS_PATH,
     STORED_TEXT_SCRIPT,
     ConsolePage,
     is_console_api_call,
-    refuse_writes,
+    open_console,
 )
 from e2e.isolation_tenants import TENANT_PARAMETERS
 from e2e.reader_key import temporary_reader
@@ -35,16 +34,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     import boto3
-    from playwright.sync_api import Browser, BrowserContext, Page, ViewportSize
+    from playwright.sync_api import Browser, BrowserContext, Page
     from webbpulse.e2e import E2EEnvironment
     from webbpulse.e2e.client import E2EClient
     from webbpulse.e2e.gate import GateCookies
     from webbpulse.e2e.page_budget import PageBudgetHarness, RequestFilter
 
 pytestmark = pytest.mark.xdist_group("console")
-
-VIEWPORT: Final[ViewportSize] = {"width": 1440, "height": 900}
-"""The desktop viewport every case opens in."""
 
 UNKNOWN_KEY: Final = SecretStr("not-a-waxtrail-key")
 """A key no tenant holds."""
@@ -85,16 +81,8 @@ def console_context(
         The context, signed out of the console.
     """
     _ = reader_key
-    if gate_cookies is None:
-        pytest.fail("Staging gates the console, but the run has no gate cookies.")
-    context = browser.new_context(base_url=CONSOLE_ORIGIN, viewport=VIEWPORT)
-    context.set_default_timeout(e2e_env.browser_timeout_ms)
-    context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
-    refuse_writes(context)
-    try:
+    with open_console(browser, e2e_env, gate_cookies) as context:
         yield context
-    finally:
-        context.close()
 
 
 @pytest.fixture

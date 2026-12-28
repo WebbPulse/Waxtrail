@@ -1,11 +1,13 @@
-"""The hosted console as a reader uses it: sign in with a key, list events, open one, check the chain.
+"""The hosted console as a person uses it: sign in with a key or an account, list events, open one.
 
-The API key is a secret in a public log. It is typed only through `type_key`, which reports a
-failure without Playwright's call log, because that log quotes the text it was typing.
+API keys, passwords and mailed tokens are secrets in a public log. They are typed and opened only
+through `type_secret` and `open_mailed_link`, which report a failure without Playwright's call log,
+because that log quotes the text it was typing and the address it was opening.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -16,8 +18,12 @@ from webbpulse.e2e.browser import ReadOnlyRouteGuard
 from e2e.isolation_tenants import ORGANIZATION_ID
 
 if TYPE_CHECKING:
-    from playwright.sync_api import BrowserContext, Locator, Page, Route
+    from collections.abc import Callable, Iterator
+
+    from playwright.sync_api import Browser, BrowserContext, Locator, Page, Route, ViewportSize
     from pydantic import SecretStr
+    from webbpulse.e2e import E2EEnvironment
+    from webbpulse.e2e.gate import GateCookies
 
 CONSOLE_ORIGIN: Final = "https://app.staging.waxtrail.dev"
 """Where staging serves the console and, on the same origin, the API it reads."""
@@ -27,6 +33,12 @@ EVENTS_PATH: Final = f"/organizations/{ORGANIZATION_ID}/events"
 
 API_PREFIX: Final = f"{CONSOLE_ORIGIN}/v1/"
 """What every API request the console makes starts with."""
+
+IDENTITY_PREFIX: Final = f"{API_PREFIX}identity/"
+"""What every request about the account itself starts with."""
+
+VIEWPORT: Final[ViewportSize] = {"width": 1440, "height": 900}
+"""The desktop viewport every case opens in."""
 
 STORED_TEXT_SCRIPT: Final = (
     "() => JSON.stringify([{...localStorage}, {...sessionStorage}, document.cookie, location.href])"
@@ -47,7 +59,7 @@ def is_console_api_call(method: str, url: str) -> bool:
     return method != "OPTIONS" and url.startswith(API_PREFIX)
 
 
-def refuse_writes(context: BrowserContext) -> None:
+def refuse_writes(context: BrowserContext, *, allow_account: bool = False) -> None:
     """Abort every request the context sends the console's API that could change something.
 
     Playwright stores its wrapper on the handler it is given, or on the object a method is bound
@@ -55,18 +67,87 @@ def refuse_writes(context: BrowserContext) -> None:
 
     Args:
         context: The browser context, before it opens a page.
+        allow_account: Lets the identity routes through, for a case that manages its own account.
     """
     guard = ReadOnlyRouteGuard.for_api(CONSOLE_ORIGIN)
 
     def is_guarded(url: str) -> bool:
         """Whether a request goes to the console's origin."""
-        return guard.matches(url)
+        return guard.matches(url) and not (allow_account and url.startswith(IDENTITY_PREFIX))
 
     def refuse(route: Route) -> None:
         """Continue a read and abort a write."""
         guard(route)
 
     context.route(is_guarded, refuse)
+
+
+@contextmanager
+def open_console(
+    browser: Browser, target: E2EEnvironment, gate_cookies: GateCookies | None, *, allow_account: bool = False
+) -> Iterator[BrowserContext]:
+    """Open a fresh browser past the staging gate that keeps no trace and never writes events or keys.
+
+    Args:
+        browser: The run's browser.
+        target: The environment under test.
+        gate_cookies: The staging gate's session cookies.
+        allow_account: Lets the identity routes through.
+
+    Yields:
+        The context, signed out of the console.
+    """
+    if gate_cookies is None:
+        pytest.fail("Staging gates the console, but the run has no gate cookies.")
+    context = browser.new_context(base_url=CONSOLE_ORIGIN, viewport=VIEWPORT)
+    try:
+        context.set_default_timeout(target.browser_timeout_ms)
+        context.add_cookies(gate_cookies.as_playwright_cookies())  # pyright: ignore[reportArgumentType]
+        refuse_writes(context, allow_account=allow_account)
+        yield context
+    finally:
+        context.close()
+
+
+def without_call_log(action: Callable[[], object], problem: str) -> None:
+    """Run a browser action whose failure would quote a secret, and fail with a plain sentence.
+
+    Args:
+        action: The action.
+        problem: What to report when it fails.
+    """
+    failed = False
+    try:
+        action()
+    except PlaywrightError:
+        failed = True
+    if failed:
+        pytest.fail(problem, pytrace=False)
+
+
+def type_secret(field: Locator, secret: SecretStr, name: str) -> None:
+    """Type a secret without letting a failure quote it.
+
+    Args:
+        field: The field to fill.
+        secret: The text.
+        name: What the field holds, for the report.
+    """
+    field.wait_for(state="visible")
+    without_call_log(lambda: field.fill(secret.get_secret_value()), f"The {name} could not be typed.")
+
+
+def open_mailed_link(page: Page, address: str, token: SecretStr) -> None:
+    """Open a mailed link without letting a failure quote its token.
+
+    Args:
+        page: The browser tab.
+        address: The console page the link opens.
+        token: The token in the link.
+    """
+    without_call_log(
+        lambda: page.goto(f"{address}?token={token.get_secret_value()}"), "The mailed link could not be opened."
+    )
 
 
 @dataclass(frozen=True)
@@ -94,30 +175,27 @@ class ConsolePage:
         """The pane showing the open event."""
         return self.page.get_by_role("complementary", name="Open event")
 
-    def type_key(self, key: SecretStr) -> None:
-        """Type a key without letting a failure quote it.
-
-        Args:
-            key: The API key.
-        """
-        self.key_field.wait_for(state="visible")
-        failed = False
-        try:
-            self.key_field.fill(key.get_secret_value())
-        except PlaywrightError:
-            failed = True
-        if failed:
-            pytest.fail("The API key could not be typed into the sign-in form.", pytrace=False)
-
     def sign_in(self, key: SecretStr) -> None:
         """Type a key and submit the form.
 
         Args:
             key: The API key.
         """
-        self.type_key(key)
+        type_secret(self.key_field, key, "API key")
         self.page.get_by_role("button", name="Open", exact=True).click()
 
     def wait_for_events(self) -> None:
         """Wait until the list shows at least one event."""
         self.rows.first.wait_for(state="visible")
+
+    def submit_account(self, email: str, password: SecretStr, button: str) -> None:
+        """Fill in the email and password of the form on show and submit it.
+
+        Args:
+            email: The address.
+            password: The password.
+            button: The form's button.
+        """
+        self.page.get_by_label("Email").fill(email)
+        type_secret(self.page.get_by_label("Password"), password, "password")
+        self.page.get_by_role("button", name=button, exact=True).click()

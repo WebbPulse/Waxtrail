@@ -6,7 +6,7 @@ import { ApiError, errorMessage } from '@webbpulse/api-client';
 
 /** Statuses whose meaning the console explains better than the API's own detail. */
 const MEANINGS: Readonly<Record<number, string>> = {
-  401: 'The API key is no longer accepted. Sign in again.',
+  401: 'Your sign-in is no longer accepted. Sign in again.',
   409: 'An event here failed its integrity check, so it cannot be shown. Verify the whole chain to find where it breaks.',
   429: 'Too many requests. Wait a moment, then try again.',
 };

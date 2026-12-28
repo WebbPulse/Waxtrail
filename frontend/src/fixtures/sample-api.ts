@@ -18,6 +18,7 @@ import {
   type Verification,
 } from '../api/schemas';
 import { computeHash, GENESIS_HASH } from '../viewer/hash';
+import { createSampleAccounts, type SampleAccountOptions } from './sample-accounts';
 
 /** The organization the sample events belong to. */
 export const SAMPLE_ORGANIZATION = 'org_northwind';
@@ -209,6 +210,8 @@ export interface SampleApiOptions {
   checks?: readonly CheckRun[];
   /** What the key says it is, where that differs from the sample admin key. */
   identity?: Partial<Identity>;
+  /** The accounts people sign in with. Signed out when absent. */
+  account?: SampleAccountOptions;
 }
 
 /** What the sample API reads of a new key. */
@@ -326,8 +329,10 @@ export function createSampleFetch({
   exportError,
   checks = [],
   identity,
+  account = {},
 }: SampleApiOptions = {}): typeof globalThis.fetch {
   const recorded = checks.map((run) => ({ ...run }));
+  const accounts = createSampleAccounts(account);
   const chains = new Map([
     [SAMPLE_ORGANIZATION, sampleChain(SAMPLE_ORGANIZATION, total, brokenAt)],
     [OTHER_SAMPLE_ORGANIZATION, sampleChain(OTHER_SAMPLE_ORGANIZATION, OTHER_TOTAL)],
@@ -628,7 +633,15 @@ export function createSampleFetch({
     const request = new Request(input, init);
     const url = new URL(request.url);
     const chain = chains.get(url.searchParams.get('organization_id') ?? '') ?? [];
-    if (apiKey !== undefined && request.headers.get('authorization') !== `Bearer ${apiKey}`) {
+    if (url.pathname.startsWith('/v1/identity/')) {
+      return accounts.answer(request);
+    }
+    const bearer = request.headers.get('authorization');
+    if (accounts.isToken(bearer)) {
+      if (url.pathname === '/v1/me') {
+        return accounts.identify(total > 0 ? [...chains.keys()] : []);
+      }
+    } else if (apiKey !== undefined && bearer !== `Bearer ${apiKey}`) {
       return json({ detail: 'Invalid API key.' }, 401);
     }
     if (url.pathname === '/v1/me') {

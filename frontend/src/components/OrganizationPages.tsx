@@ -62,11 +62,15 @@ function CheckAgain() {
  * @returns The message.
  */
 function NoReadScope() {
-  const { identity } = useSession();
+  const { account, identity } = useSession();
   return (
     <EmptyState
-      title="This key cannot read events"
-      message="Reading events needs a key with events:read. Sign out, then open the console with one."
+      title={account ? 'Your account cannot read events' : 'This key cannot read events'}
+      message={
+        account
+          ? 'Ask an owner of your organization for a role that can.'
+          : 'Reading events needs a key with events:read. Sign out, then open the console with one.'
+      }
       action={canManageKeys(identity) ? <Link to={KEYS_PATH}>Go to keys</Link> : undefined}
     />
   );
@@ -143,7 +147,7 @@ export function OrganizationsPage() {
  * @returns The page inside, or the refusal.
  */
 export function OrganizationPage() {
-  const { identity } = useSession();
+  const { account, identity } = useSession();
   const { organizationId = '' } = useParams();
   if (!canReadEvents(identity)) {
     return <NoReadScope />;
@@ -151,10 +155,10 @@ export function OrganizationPage() {
   if (!identity.organizations.includes(organizationId)) {
     return (
       <section className="wt-organizations">
-        <h2>This key cannot open that organization</h2>
+        <h2>{account ? 'Your account' : 'This key'} cannot open that organization</h2>
         <p>
           <code>{organizationId}</code> has no events, or it belongs to another account. Check the
-          link, or sign in with a key for that account.
+          link, or sign in to that account.
         </p>
         <CheckAgain />
         {identity.organizations.length > 0 ? <OrganizationList search="" /> : null}
