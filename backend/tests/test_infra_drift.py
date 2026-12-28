@@ -29,6 +29,10 @@ DYNAMODB_TF: Final = INFRA / "dynamodb.tf"
 CHECKPOINTS_TF: Final = INFRA / "checkpoints.tf"
 
 IDENTITY_TF: Final = INFRA / "identity.tf"
+IDENTITY_EMAIL_TF: Final = INFRA / "identity_email.tf"
+
+ADDRESS_CHANGE: Final = {"POST /v1/identity/email/change", "POST /v1/identity/email/change/confirm"}
+"""Routes the issuer serves wherever it can send mail, but which no console page offers yet."""
 
 ISSUER_HEALTH: Final = "GET /v1/identity/health"
 """The issuer's own health route, which nothing calls because `GET /health` covers the function."""
@@ -238,6 +242,7 @@ def test_the_gateway_routes_every_sign_in_endpoint(monkeypatch: pytest.MonkeyPat
     text = IDENTITY_TF.read_text()
     public = set(_STRING.findall(_block(text, "identity_public_routes", "[", "]")))
     staging_only = set(_STRING.findall(_block(text, "identity_ephemeral_user_routes", "[", "]")))
+    mailed = set(_STRING.findall(_block(IDENTITY_EMAIL_TF.read_text(), "identity_email_routes", "[", "]")))
 
     def served() -> set[str]:
         """List the sign-in routes the app serves.
@@ -250,9 +255,12 @@ def test_the_gateway_routes_every_sign_in_endpoint(monkeypatch: pytest.MonkeyPat
     production = served()
     monkeypatch.setenv("IDENTITY_EPHEMERAL_USERS_ENABLED", "true")
     staging = served()
+    monkeypatch.setenv("IDENTITY_EMAIL_FROM", "Waxtrail <no-reply@staging.waxtrail.dev>")
+    with_mail = served()
 
     assert production - {ISSUER_HEALTH} == public
     assert staging - production - {"POST /v1/identity/e2e/users/sweep"} >= staging_only
+    assert with_mail - staging - ADDRESS_CHANGE == mailed
 
 
 def test_the_checkpoint_role_may_delete_exactly_dirty_marks() -> None:

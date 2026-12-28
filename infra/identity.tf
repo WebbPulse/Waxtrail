@@ -32,6 +32,7 @@ locals {
   identity_routes = concat(
     local.identity_enabled ? local.identity_public_routes : [],
     local.identity_ephemeral_users_enabled ? local.identity_ephemeral_user_routes : [],
+    local.account_mail_enabled ? local.identity_email_routes : [],
   )
 
   identity_api_environment = local.identity_enabled ? merge(module.identity[0].identity_environment, {
@@ -40,7 +41,7 @@ locals {
     IDENTITY_RP_NAME                 = "Waxtrail"
     IDENTITY_FRONTEND_BASE_URL       = "https://${local.console_host}"
     IDENTITY_EPHEMERAL_USERS_ENABLED = tostring(local.identity_ephemeral_users_enabled)
-  }) : {}
+  }, local.identity_email_environment) : {}
 
   identity_users_actions = [
     "dynamodb:ConditionCheckItem",

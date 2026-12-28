@@ -54,7 +54,7 @@ def session_token(
 
 
 def directory() -> DynamoOrgDirectory:
-    """Open the org directory with write access, which the API itself does not have.
+    """Open the org directory to set up tenants and members, which no API route does.
 
     Returns:
         The directory over the mocked tables.
