@@ -1,10 +1,11 @@
-"""The identity purge worker: delete what the issuer still holds about a deleted user.
+"""The identity purge worker: delete what is still held about a deleted user.
 
 Deleting a user removes one row from the users table. That table's stream invokes this worker
-with the row's key, and the shared identity package deletes the password, sessions and other
-sign-in rows. Two kinds of row cannot be found by user and expire on their own: one-time tokens
-within a day, and the sign-in attempt log, which holds an email or source address, after 30
-days. The work is idempotent, so a repeated record does no harm.
+with the row's key. It removes the user from every tenant, never deleting the tenant itself, and
+the shared identity package deletes the password, sessions and other sign-in rows. Two kinds of
+row cannot be found by user and expire on their own: one-time tokens within a day, and the
+sign-in attempt log, which holds an email or source address, after 30 days. The work is
+idempotent, so a repeated record does no harm.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from webbpulse.identity import (
 )
 from webbpulse.identity.users import User
 
+from waxtrail.domains.identity.departures import AccountRemoval
 from waxtrail.domains.identity.issuer import build_identity_settings
 from waxtrail.settings import get_settings
 
@@ -31,11 +33,11 @@ if TYPE_CHECKING:
 
 
 class PurgeFailedError(RuntimeError):
-    """A deleted user's sign-in rows could not all be removed."""
+    """A deleted user's rows could not all be removed."""
 
 
 def build_purge(settings: Settings) -> UserPurge:
-    """Build the package's purge over this deployment's identity tables.
+    """Build the package's purge over this deployment's tenants and identity tables.
 
     Args:
         settings: The application settings naming the environment, table prefix and endpoint.
@@ -46,14 +48,13 @@ def build_purge(settings: Settings) -> UserPurge:
     prefix = settings.dynamodb_table_prefix
     endpoint_url = settings.dynamodb_endpoint_url
     identity = build_identity_settings(settings)
-    return UserPurge(
-        IdentityFlows(
-            identity,
-            DynamoUsersHooks(model=User, prefix=prefix, endpoint_url=endpoint_url),
-            dynamo_stores(prefix, endpoint_url=endpoint_url),
-            TokenService(identity, signing_client(identity)),
-        )
+    flows = IdentityFlows(
+        identity,
+        DynamoUsersHooks(model=User, prefix=prefix, endpoint_url=endpoint_url),
+        dynamo_stores(prefix, endpoint_url=endpoint_url),
+        TokenService(identity, signing_client(identity)),
     )
+    return UserPurge(AccountRemoval(settings, flows))
 
 
 def handler(event: Mapping[str, Any], context: object) -> dict[str, list[dict[str, str]]]:
