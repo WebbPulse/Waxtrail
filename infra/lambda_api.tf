@@ -77,6 +77,37 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${aws_s3_bucket.checkpoints.arn}/roots/*"]
       },
+      {
+        Sid      = "ExportsList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [aws_s3_bucket.exports.arn]
+      },
+      {
+        Sid      = "ExportsRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${aws_s3_bucket.exports.arn}/exports/*"]
+      },
+      {
+        Sid      = "ExportsWriteStatus"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = ["${aws_s3_bucket.exports.arn}/exports/*/status.json"]
+      },
+      {
+        Sid       = "ExportsEncrypt"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = [module.tenant_foundation.pooled_key_arn]
+        Condition = local.export_object_key_condition
+      },
+      {
+        Sid      = "ExportsStart"
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = [module.export_lambda.function_arn]
+      },
     ]
   })
 }
@@ -98,13 +129,19 @@ module "api_lambda" {
   memory_size = 1024
   timeout     = 15
 
-  environment_variables = {
-    ENVIRONMENT           = var.environment
-    SERVICE_NAME          = "waxtrail-api"
-    DYNAMODB_TABLE_PREFIX = local.prefix
-    TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
-    CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
-  }
+  environment_variables = merge(
+    {
+      ENVIRONMENT           = var.environment
+      SERVICE_NAME          = "waxtrail-api"
+      DYNAMODB_TABLE_PREFIX = local.prefix
+      TENANT_KMS_KEY_ID     = module.tenant_foundation.pooled_key_arn
+      CHECKPOINT_BUCKET     = aws_s3_bucket.checkpoints.id
+      EXPORT_BUCKET         = aws_s3_bucket.exports.id
+      EXPORT_FUNCTION_NAME  = module.export_lambda.function_name
+    },
+    local.workload_audience == null ? {} : { WORKLOAD_AUDIENCE = local.workload_audience },
+    local.identity_api_environment,
+  )
 
   api_role = {
     inline_policies = {
@@ -112,7 +149,7 @@ module "api_lambda" {
     }
   }
 
-  log_retention_days    = 7
+  log_retention_days    = local.request_log_retention_days
   log_format            = "JSON"
   application_log_level = "INFO"
   system_log_level      = "INFO"
@@ -141,4 +178,19 @@ resource "terraform_data" "event_table_append_only" {
       error_message = "The API role may not update or delete event items: only GetItem and PutItem write the main table."
     }
   }
+}
+
+resource "aws_cloudwatch_metric_alarm" "unrecorded_key_revocations" {
+  alarm_name          = "${module.api_lambda.function_name}-unrecorded-key-revocations"
+  alarm_description   = "An API key was revoked without its audit event, because the tenant's encryption key cannot seal one. The API function's error log starting \"Revoking key\" names the tenant, the key id and the reason."
+  namespace           = "Waxtrail"
+  metric_name         = "KeyRevocationUnrecorded"
+  dimensions          = { Environment = var.environment }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [module.alarms.sns_topic_arn]
 }

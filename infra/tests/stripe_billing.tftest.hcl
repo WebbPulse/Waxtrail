@@ -25,6 +25,25 @@ mock_provider "aws" {
 }
 
 mock_provider "aws" {
+  alias           = "use1"
+  override_during = plan
+
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+      domain_validation_options = [
+        {
+          domain_name           = "app.waxtrail.dev"
+          resource_record_name  = "_validation.app.waxtrail.dev."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_validation.acm-validations.aws."
+        },
+      ]
+    }
+  }
+}
+
+mock_provider "aws" {
   alias = "parent_dns"
 }
 
@@ -35,6 +54,25 @@ override_data {
   override_during = plan
   values = {
     version = "$LATEST"
+  }
+}
+
+override_module {
+  target          = module.identity
+  override_during = plan
+  outputs = {
+    active_signing_key_arn = "arn:aws:kms:us-west-2:123456789012:key/33333333-3333-3333-3333-333333333333"
+    identity_environment = {
+      IDENTITY_ISSUER = "https://api.staging.waxtrail.dev/v1/identity"
+    }
+  }
+}
+
+override_module {
+  target          = module.identity_users
+  override_during = plan
+  outputs = {
+    table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
   }
 }
 
@@ -64,6 +102,22 @@ override_resource {
   values = {
     zone_id      = "Z09119392KWZHXQM8H1D2"
     name_servers = ["ns-1.awsdns-00.com"]
+  }
+}
+
+override_resource {
+  target          = module.api_certificate.aws_acm_certificate.this
+  override_during = plan
+  values = {
+    arn = "arn:aws:acm:us-west-2:123456789012:certificate/22222222-2222-2222-2222-222222222222"
+    domain_validation_options = [
+      {
+        domain_name           = "api.waxtrail.dev"
+        resource_record_name  = "_validation.api.waxtrail.dev."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_validation.acm-validations.aws."
+      },
+    ]
   }
 }
 

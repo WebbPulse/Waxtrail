@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
       infra: ${{ steps.filter.outputs.infra }}
     steps:
       - name: Check out the repository
@@ -31,9 +32,14 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'frontend/public/openapi.json'
+              - '.github/workflows/ci.yml'
+            frontend:
+              - 'frontend/**'
               - '.github/workflows/ci.yml'
             infra:
               - 'infra/**'
+              - '.github/terraform-policy-exceptions.yaml'
               - '.github/workflows/ci.yml'
 
   backend:
@@ -49,7 +55,7 @@ jobs:
       working-directory: backend
       install-command: >-
         uv lock --check &&
-        uv sync --locked &&
+        uv sync --locked --all-groups &&
         uv run --no-sync python -c "import importlib.metadata as m; print('webbpulse', m.version('webbpulse'))"
       ruff-target: "waxtrail tests e2e scripts"
       typecheck-command: pyright
@@ -60,6 +66,79 @@ jobs:
       pytest-args: ""
       codeartifact-domain: webbpulse
       aws-region: us-west-2
+    secrets:
+      role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+
+  frontend:
+    name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: WebbPulse/.github/.github/workflows/typescript-ci.yml@v3
+    with:
+      node-version: "22"
+      working-directory: frontend
+      package-manager: pnpm
+      lint-command: pnpm run lint
+      format-check-command: pnpm run format:check
+      typecheck-command: pnpm run type-check
+      test-command: pnpm run test
+      build-command: pnpm run build
+      audit-level: moderate
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      codeartifact-namespace: "@webbpulse"
+      aws-region: us-west-2
+    secrets:
+      role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
+      codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
+
+  e2e-local:
+    name: E2E on a local stack
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'
+    permissions:
+      contents: read
+      id-token: write
+      checks: write
+    uses: WebbPulse/.github/.github/workflows/e2e-local.yml@v3
+    with:
+      working-directory: backend
+      install-command: uv lock --check && uv sync --locked --group e2e
+      pytest-args: "-o addopts="
+      codeartifact-domain: webbpulse
+      codeartifact-repository: npm
+      codeartifact-namespace: "@webbpulse"
+      aws-region: us-west-2
+      frontend-directory: frontend
+      frontend-build-command: pnpm run build
+      preview-command: pnpm exec vite preview --host 127.0.0.1 --port 5173 --strictPort
+      web-base-url: http://127.0.0.1:5173
+      backend-env-json: >-
+        {
+          "ENVIRONMENT": "local",
+          "LOG_LEVEL": "INFO",
+          "AWS_ACCESS_KEY_ID": "local",
+          "AWS_SECRET_ACCESS_KEY": "local",
+          "AWS_DEFAULT_REGION": "us-west-2",
+          "DYNAMODB_ENDPOINT_URL": "http://127.0.0.1:8001",
+          "DYNAMODB_TABLE_PREFIX": "waxtrail-e2e-local"
+        }
+      backend-start-command: >-
+        uv run --no-sync uvicorn waxtrail.main:app --host 127.0.0.1 --port 8000
+      api-base-url: http://127.0.0.1:8000
+      health-path: /health
+      table-bootstrap-command: >-
+        uv run --no-sync webbpulse-tables create-local --specs waxtrail.db:TABLES --no-identity
+        --prefix waxtrail-e2e-local --region us-west-2
+      dynamodb-port: 8001
+      browser-channel: chromium
+      check-name: "e2e (local)"
+      read-only: true
+      fail-on-suite-failure: true
     secrets:
       role-to-assume: ${{ vars.CI_AWS_ROLE_ARN }}
       codeartifact-domain-owner: ${{ vars.CODEARTIFACT_DOMAIN_OWNER }}
@@ -138,7 +217,7 @@ jobs:
     name: all-checks-passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, backend, infra-lint, infra-test, workflow-lint, dependency-pins, standards]
+    needs: [changes, backend, frontend, e2e-local, infra-lint, infra-test, workflow-lint, dependency-pins, standards]
     if: always()
     steps:
       - name: Fail unless every upstream job passed, and every job whose area changed ran
@@ -147,5 +226,7 @@ jobs:
           needs-json: ${{ toJSON(needs) }}
           required-when-changed: |
             backend: backend
+            frontend: frontend
+            e2e-local: backend, frontend
             infra-lint: infra
             infra-test: infra

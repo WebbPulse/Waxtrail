@@ -10,6 +10,7 @@ import pytest
 from waxtrail.db import ACTOR_PK
 from waxtrail.domains.events.query import EventQuery
 from waxtrail.domains.events.query_router import (
+    EVENT_NOT_FOUND,
     INVALID_CURSOR,
     TENANT_SHREDDED_QUERY,
     UNREADABLE_EVENT,
@@ -102,6 +103,23 @@ def listing(client: TestClient, tenant_id: str = TENANT_A, **params: str | int) 
         The response.
     """
     return client.get("/v1/events", headers=bearer(tenant_id, READ), params={"organization_id": "ws_1", **params})
+
+
+def reading(
+    client: TestClient, seq: int | str, tenant_id: str = TENANT_A, organization_id: str = "ws_1"
+) -> httpx2.Response:
+    """Call `GET /v1/events/{seq}` with a read key.
+
+    Args:
+        client: The test client.
+        seq: The sequence to read.
+        tenant_id: The tenant whose key is presented.
+        organization_id: The organization to read from.
+
+    Returns:
+        The response.
+    """
+    return client.get(f"/v1/events/{seq}", headers=bearer(tenant_id, READ), params={"organization_id": organization_id})
 
 
 def positions(body: Mapping[str, Any]) -> list[int]:
@@ -295,6 +313,76 @@ def test_a_cursor_only_continues_the_listing_it_came_from(client: TestClient) ->
     assert [response.status_code for response in (other_filter, other_range, garbage)] == [400, 400, 400]
 
 
+def test_one_event_reads_like_its_row_in_the_list(client: TestClient) -> None:
+    """Every sequence answers exactly the event the list returns, chain hashes included."""
+    seed(client)
+    listed = listing(client).json()["events"]
+
+    read = [reading(client, event["seq"]) for event in listed]
+
+    assert len(listed) == len(SEEDED)
+    assert [response.status_code for response in read] == [200] * len(listed)
+    assert [response.json() for response in read] == listed
+    assert {"seq", "prev_hash", "hash"} <= read[0].json().keys()
+
+
+def test_a_missing_event_is_not_found(client: TestClient) -> None:
+    """A sequence past the end, another organization's or another tenant's is the same 404."""
+    seed(client)
+
+    missing = [
+        reading(client, len(SEEDED) + 1),
+        reading(client, 1, organization_id="ws_2"),
+        reading(client, 1, tenant_id=TENANT_B),
+    ]
+
+    assert [response.status_code for response in missing] == [404, 404, 404]
+    assert {response.json()["message"] for response in missing} == {EVENT_NOT_FOUND}
+
+
+@pytest.mark.parametrize("seq", [0, -1, "first", 2**53])
+def test_a_malformed_sequence_is_refused(client: TestClient, seq: int | str) -> None:
+    """A sequence that no stream can hold is a 422."""
+    assert reading(client, seq).status_code == 422
+
+
+def test_reading_one_event_needs_the_read_scope(client: TestClient) -> None:
+    """A write-only key is refused, and so is no key at all."""
+    params = {"organization_id": "ws_1"}
+
+    assert client.get("/v1/events/1", headers=bearer(TENANT_A), params=params).status_code == 403
+    assert client.get("/v1/events/1", params=params).status_code == 401
+
+
+def test_a_forged_event_is_caught_when_read_alone(client: TestClient, table: Table) -> None:
+    """An event whose index key was changed fails its integrity check, and its neighbours still read."""
+    seed(client)
+    item = next(item for item in stream_items(table, TENANT_A) if int(item["seq"]) == 1)
+    table.update_item(
+        Key={"PK": item["PK"], "SK": item["SK"]},
+        UpdateExpression="SET #a = :a",
+        ExpressionAttributeNames={"#a": ACTOR_PK},
+        ExpressionAttributeValues={":a": actor_partition(TENANT_A, "ws_1", "usr_3")},
+    )
+
+    forged = reading(client, 1)
+
+    assert forged.status_code == 409
+    assert forged.json()["message"] == UNREADABLE_EVENT
+    assert reading(client, 2).status_code == 200
+
+
+def test_a_shredded_tenants_event_cannot_be_read(client: TestClient) -> None:
+    """Once a tenant's key is destroyed a single event is refused like the list."""
+    seed(client)
+    shred_tenant(get_keyring(), events(), TENANT_A)
+
+    response = reading(client, 1)
+
+    assert response.status_code == 403
+    assert response.json()["message"] == TENANT_SHREDDED_QUERY
+
+
 def test_a_forged_index_entry_is_caught_not_returned(client: TestClient, table: Table) -> None:
     """An event whose index key was moved to another actor fails its integrity check."""
     seed(client)
@@ -346,6 +434,78 @@ def test_a_shredded_tenant_cannot_be_listed(client: TestClient) -> None:
     shred_tenant(get_keyring(), events(), TENANT_A)
 
     response = listing(client)
+
+    assert response.status_code == 403
+    assert response.json()["message"] == TENANT_SHREDDED_QUERY
+
+
+@pytest.mark.parametrize(
+    "match",
+    [
+        {},
+        {"actor": "usr_1"},
+        {"action": "issue.updated"},
+        {"target_type": "issue", "target_id": "ISS-1"},
+        {"target_type": "issue"},
+        {"actor": "usr_1", "action": "issue.updated"},
+        {"actor": "usr_nobody"},
+    ],
+)
+def test_the_total_counts_every_matching_event_not_just_the_page(client: TestClient, match: dict[str, str]) -> None:
+    """The total is exact for any filter set and does not depend on the page's size."""
+    seed(client)
+
+    body = listing(client, limit=1, include_total="true", **match).json()
+
+    assert body["total"] == len(everything(client, **match))
+    assert body["total_is_lower_bound"] is False
+
+
+def test_the_total_of_a_time_range_counts_only_that_range(client: TestClient) -> None:
+    """A listing narrowed only by time counts from its start and up to, not including, its end."""
+    seed(client)
+    window = {"from": at(2).isoformat(), "to": at(5).isoformat()}
+
+    body = listing(client, limit=1, include_total="true", **window).json()
+
+    assert (body["total"], body["total_is_lower_bound"]) == (3, False)
+
+
+def test_a_count_that_runs_out_of_budget_says_it_is_a_lower_bound(client: TestClient) -> None:
+    """A capped count answers what it proved and flags that there may be more."""
+    seed(client)
+    use_query(client, EventQuery(events(), get_keyring(), count_page_budget=2, count_page_size=2))
+
+    body = listing(client, include_total="true").json()
+
+    assert (body["total"], body["total_is_lower_bound"]) == (4, True)
+
+
+def test_the_total_is_left_out_unless_asked_for(client: TestClient) -> None:
+    """The plain listing neither counts nor mentions a total."""
+    seed(client)
+
+    body = listing(client).json()
+
+    assert "total" not in body
+    assert "total_is_lower_bound" not in body
+
+
+def test_the_total_never_counts_another_tenants_events(client: TestClient) -> None:
+    """A tenant with no events counts none, whatever another tenant holds in the same organization id."""
+    seed(client, TENANT_A)
+
+    body = listing(client, TENANT_B, include_total="true").json()
+
+    assert (body["events"], body["total"]) == ([], 0)
+
+
+def test_a_shredded_tenants_matches_cannot_be_counted(client: TestClient) -> None:
+    """A filter that lists nothing still refuses to count once the tenant's key is destroyed."""
+    seed(client)
+    shred_tenant(get_keyring(), events(), TENANT_A)
+
+    response = listing(client, actor="usr_nobody", include_total="true")
 
     assert response.status_code == 403
     assert response.json()["message"] == TENANT_SHREDDED_QUERY

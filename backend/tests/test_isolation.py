@@ -6,7 +6,8 @@ nothing of A. Both tenants record events under the same organization id and the 
 idempotency key, so an organization or idempotency lookup that dropped the tenant would hand
 one tenant the other's stream; each stream is also anchored in a checkpoint, so verification
 reads the checkpoint store too. Each tenant also anchors a stream of its own in a signed daily
-root, whose proof only that tenant may read. Every route is probed, apart from the two public status routes.
+root, whose proof only that tenant may read. Sessions belong to people, so no API key, not even
+the owner's, ends one. Every route is probed, apart from the two public status routes.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from webbpulse.e2e.isolation import (
     IsolationCase,
     IsolationOrg,
     IsolationSeeding,
+    SeededResource,
     Tenant,
     assert_isolated,
     fastapi_routes,
@@ -36,14 +38,19 @@ from webbpulse.tenancy.core import Org, new_org_id
 from waxtrail.checkpoint_job import Checkpointer
 from waxtrail.db import TABLE, repository
 from waxtrail.domains.events.proof_router import DailyRoots, daily_roots
+from waxtrail.domains.events.query import EventQuery
 from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints
 from waxtrail.domains.events.verify_router import chain_verifier
+from waxtrail.domains.exports.router import export_dispatcher, export_store, s3_client
+from waxtrail.domains.exports.store import ExportStore
+from waxtrail.export_job import Exporter
 from waxtrail.root_job import RootJob
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 
 from .test_checkpoint_job import BUCKET, s3
+from .test_exports import EXPORT_BUCKET, FixedClock, create_export_bucket
 from .test_root_job import kms, signer
 
 if TYPE_CHECKING:
@@ -58,7 +65,6 @@ if TYPE_CHECKING:
         JsonValue,
         ProbeResponse,
         Requester,
-        SeededResource,
     )
 
     from waxtrail.root_job import KmsRootSigner
@@ -77,11 +83,24 @@ SHARED_IDEMPOTENCY_KEY: Final = "isolation-seed"
 PROOF_PATH: Final = "/v1/streams/{organization_id}/proof"
 """The route that serves a stream's inclusion proof."""
 
+EVENT_PATH: Final = "/v1/events/{seq}"
+"""The route that serves one event by its sequence."""
+
 FIRST_ROOT_DAY: Final = date(2026, 12, 9)
 """The day of the first tenant's daily root; each later tenant's root is one day on."""
 
 ORGANIZATION_QUERY: Final = {"organization_id": SHARED_ORGANIZATION_ID}
 """The required query of the event list and verify routes."""
+
+EXPORT_BODY: Final[dict[str, JsonValue]] = {**ORGANIZATION_QUERY, "format": "jsonl"}
+"""An export of the organization both tenants share."""
+
+IDENTITY_BODY: Final[dict[str, JsonValue]] = {
+    "name": "isolation-workload",
+    "scopes": ["events:read"],
+    "aws": {"role_arn": "arn:aws:iam::123456789012:role/isolation"},
+}
+"""A workload identity trusting the same role in every tenant."""
 
 TENANT_PATH_PARAMS: Final = frozenset({*DEFAULT_ORG_PARAMS, "tenant_id"})
 """Path parameter names that would name a tenant, which no Waxtrail route takes."""
@@ -180,10 +199,10 @@ def event_for(tenant_id: str) -> dict[str, JsonValue]:
     return {
         "organization_id": SHARED_ORGANIZATION_ID,
         "idempotency_key": SHARED_IDEMPOTENCY_KEY,
-        "action": "document.shared",
+        "action": f"document.shared_{tenant_id.lower()}",
         "occurred_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
         "actor": {"id": f"usr-{tenant_id.lower()}", "name": f"Actor of {tenant_id}"},
-        "target": {"type": "document", "id": f"doc-{tenant_id.lower()}"},
+        "target": {"type": f"document_{tenant_id.lower()}", "id": f"doc-{tenant_id.lower()}"},
         "payload": {"marker": f"payload-{secrets.token_hex(8)}"},
         "reason": f"reason-{secrets.token_hex(8)}",
     }
@@ -208,28 +227,44 @@ def text_markers(event: Mapping[str, JsonValue]) -> tuple[str, ...]:
             pending.extend(value)
         elif isinstance(value, dict):
             pending.extend(value.values())
-    shared = {SHARED_ORGANIZATION_ID, SHARED_IDEMPOTENCY_KEY, "document.shared", "document"}
+    shared = {SHARED_ORGANIZATION_ID, SHARED_IDEMPOTENCY_KEY}
     return tuple(marker for marker in found if marker not in shared)
 
 
 @pytest.fixture
-def waxtrail_app(aws_credentials: None, table: Table, s3: S3Client) -> FastAPI:
+def waxtrail_app(aws_credentials: None, table: Table, identity_tables: None, s3: S3Client) -> FastAPI:
     """Build the whole app over mocked AWS, verifying against the test checkpoint bucket.
 
     Args:
         aws_credentials: The package fixture that sets fake credentials and mocks AWS.
         table: The event table, created with every other table.
+        identity_tables: The issuer's tables.
         s3: The S3 client over the checkpoint bucket.
 
     Returns:
         The app.
     """
-    _ = (aws_credentials, table)
+    _ = (aws_credentials, table, identity_tables)
     app = build_app()
     keyring = get_keyring()
     verifier = ChainVerifier(events_repository(), keyring, S3Checkpoints(s3, BUCKET, keyring))
     app.dependency_overrides[chain_verifier] = lambda: verifier
     app.dependency_overrides[daily_roots] = lambda: DailyRoots(s3, BUCKET)
+    create_export_bucket()
+    exports = ExportStore(s3_client(), EXPORT_BUCKET)
+    exporter = Exporter(EventQuery(events_repository(), keyring), exports)
+
+    def run_now(tenant_id: str, export_id: str) -> None:
+        """Run an export in place of the asynchronous worker.
+
+        Args:
+            tenant_id: The tenant.
+            export_id: The export.
+        """
+        exporter.run(tenant_id, export_id, FixedClock())
+
+    app.dependency_overrides[export_store] = lambda: exports
+    app.dependency_overrides[export_dispatcher] = lambda: run_now
     return app
 
 
@@ -358,6 +393,10 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
         )
         assert minted.status_code == 201, minted.text
         key = _json_object(minted.text)
+        trusted = tenant.requester.request("POST", "/v1/workload-identities", json=IDENTITY_BODY)
+        assert trusted.status_code == 201, trusted.text
+        exported = tenant.requester.request("POST", "/v1/exports", json=EXPORT_BODY)
+        assert exported.status_code == 202, exported.text
         seeded = SeededTenant(
             event=event,
             event_id=str(result["id"]),
@@ -373,12 +412,17 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
                 "organization_id": proved_organization_id,
                 "key_id": seeded.key_id,
                 "key_secret": seeded.key_secret,
+                "identity_id": str(_json_object(trusted.text)["identity_id"]),
                 "event_id": seeded.event_id,
+                "export_id": str(_json_object(exported.text)["export_id"]),
                 "event_hash": str(result["hash"]),
                 **{f"event_text_{index}": marker for index, marker in markers.items()},
             },
             bodies={
                 ("POST", "/v1/events"): {"events": [event]},
+                ("POST", "/v1/exports"): EXPORT_BODY,
+                ("POST", "/v1/verify-runs"): {**ORGANIZATION_QUERY},
+                ("POST", "/v1/workload-identities"): IDENTITY_BODY,
                 ("POST", "/v1/api-keys"): {"name": "intruder", "scopes": ["events:read"]},
             },
         )
@@ -388,13 +432,13 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
 
 @pytest.fixture
 def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
-    """Send the organization both tenants share, or the owner's root day, to the routes that require one.
+    """Send the routes that require one an organization, an event sequence or a root day.
 
     Args:
         seed_log: Each tenant's seeded resources, which name its root day.
 
     Returns:
-        The cases for the event list, verify and proof routes.
+        The cases for the event list, single event, facets, verify and proof routes.
     """
 
     def root_day(seeded: SeededResource) -> Mapping[str, str]:
@@ -412,8 +456,25 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
 
     return (
         IsolationCase(method="GET", path=PROOF_PATH, query=root_day, owner_statuses=frozenset({200})),
+        IsolationCase(
+            method="GET",
+            path=EVENT_PATH,
+            seed=lambda _: SeededResource(path_params={"seq": "1"}),
+            query=lambda seeded: {"organization_id": seeded.path_params["organization_id"]},
+            denied=frozenset({404}),
+            owner_statuses=frozenset({200}),
+        ),
         IsolationCase(method="GET", path="/v1/events", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(method="GET", path="/v1/facets", query=lambda _: ORGANIZATION_QUERY),
         IsolationCase(method="GET", path="/v1/verify", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(method="GET", path="/v1/verify-runs", query=lambda _: ORGANIZATION_QUERY),
+        IsolationCase(
+            method="DELETE",
+            path="/v1/identity/sessions/{family_id}",
+            seed=lambda _: SeededResource(path_params={"family_id": "any-session"}),
+            denied=frozenset({401}),
+            owner_statuses=frozenset({401}),
+        ),
     )
 
 

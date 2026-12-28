@@ -7,8 +7,11 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
+from webbpulse.identity.glue import create_identity_tables
 
 from waxtrail.db import TABLES
+from waxtrail.domains.events.facets import reset_remembered_facets
+from waxtrail.domains.workloads.exchange import aws_verifier, oidc_verifier
 from waxtrail.sealing import reset_keyring_cache
 from waxtrail.settings import get_settings, reset_settings_cache
 from waxtrail.wiring import build_app
@@ -36,7 +39,7 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         monkeypatch: The pytest monkeypatch fixture.
 
     Yields:
-        Nothing; the settings and keyring caches are reset on either side of the test.
+        Nothing; the settings, keyring, facet and verifier caches are reset on either side of the test.
     """
     for name, value in TEST_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
@@ -46,13 +49,23 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "TENANT_KMS_KEY_ID",
         "CHECKPOINT_BUCKET",
         "ROOT_SIGNING_KEY_ID",
+        "EXPORT_BUCKET",
+        "EXPORT_FUNCTION_NAME",
+        "WORKLOAD_AUDIENCE",
+        "IDENTITY_ISSUER",
     ):
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()
     reset_keyring_cache()
+    reset_remembered_facets()
+    aws_verifier.cache_clear()
+    oidc_verifier.cache_clear()
     yield
     reset_settings_cache()
     reset_keyring_cache()
+    reset_remembered_facets()
+    aws_verifier.cache_clear()
+    oidc_verifier.cache_clear()
 
 
 @pytest.fixture
@@ -68,6 +81,16 @@ def table(dynamodb_resource: DynamoDBServiceResource) -> Table:
     prefix = get_settings().dynamodb_table_prefix
     create_tables(dynamodb_resource.meta.client, TABLES, prefix, wait=False, allow_aws=True)
     return dynamodb_resource.Table(TABLES[0].table_name(prefix))
+
+
+@pytest.fixture
+def identity_tables(dynamodb_resource: DynamoDBServiceResource) -> None:
+    """Create the issuer's tables and the users table in the package's mocked AWS.
+
+    Args:
+        dynamodb_resource: The mocked DynamoDB service resource.
+    """
+    create_identity_tables(dynamodb_resource.meta.client, get_settings().dynamodb_table_prefix)
 
 
 @pytest.fixture

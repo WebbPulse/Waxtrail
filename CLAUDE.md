@@ -12,10 +12,15 @@ Lambda behind an API Gateway HTTP API, with DynamoDB and S3, serverless only
 uv sync --frozen
 docker compose up -d
 export DYNAMODB_ENDPOINT_URL=http://localhost:8001 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local
-uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --no-identity --prefix waxtrail-local --region us-west-2
+uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --prefix waxtrail-local --region us-west-2
 uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
+uv run python -m scripts.api_reference         # after changing a public route or model
 ```
+
+The last command writes `frontend/public/openapi.json`, which the console shows
+at `/reference`. A route or field without a description there stops it, and CI
+fails when the file is out of date.
 
 `webbpulse` resolves from the CodeArtifact `codeartifact` uv index. uv
 authenticates through the `keyrings.codeartifact` keyring backend, so no token
@@ -55,24 +60,49 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   through its `live` alias (`module.api_lambda`, platform `lambda-api`). The
   Lambda Web Adapter execs `run.sh`, which runs `waxtrail.lambda_api`. Domains
   register in `waxtrail/wiring.py` (`webbpulse.composition`): `status`,
-  `events` and `api_keys`
+  `events`, `identity`, `exports`, `workloads` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
-  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB),
+  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB; the
+  organization `waxtrail` and actions starting `waxtrail.` are refused, since only
+  the service records those),
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
   filters `actor`, `action`, `target_type`/`target_id`, `from`/`to`, newest
-  first, cursor sealed under the tenant KEK), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
+  first, cursor sealed under the tenant KEK; `include_total=true` adds `total` and
+  `total_is_lower_bound`), `GET /v1/events/{seq}` (one
+  event of one organization, same key and integrity check),
+  `GET /v1/facets` (same key: one organization's recorded actions and target types,
+  at most 500 of each with `truncated`), `GET /v1/verify` (Bearer API key with `events:read`, the caller's own
   tenant only, at most 500 events per call with `next_from_seq`; also
-  `python -m waxtrail.cli verify`), `GET /v1/streams/{organization_id}/proof?date=`
+  `python -m waxtrail.cli verify`), `POST`/`GET /v1/verify-runs` (same key: record a
+  check of one organization's whole chain, a page per call with `run_id` until it is no
+  longer `unfinished`, and list them; an ended run is appended to the tenant's
+  `waxtrail` stream, and its row expires after 400 days), `GET /v1/streams/{organization_id}/proof?date=`
   (Bearer API key with `events:read`, the caller's own tenant only: the stream's
   inclusion proof in that day's root with the signed statement and signature, 404
   for no signed root, no leaf or a shredded tenant; the API role reads `roots/*`
   but cannot list it, so S3's `AccessDenied` there means absent),
+  `GET /v1/me` (any valid Bearer API key: its id, name, scopes and, with
+  `events:read`, a page of its tenant's organizations),
   `POST`/`GET /v1/api-keys`, `DELETE /v1/api-keys/{key_id}` and
   `POST /v1/api-keys/{key_id}/rotate` (the shared
   `webbpulse.identity.api_key_routes` router; Bearer API key with `org:manage`,
   the caller's own tenant only, each change appended to the tenant's
-  `waxtrail` stream before it is made). API Gateway uses explicit route keys
+  `waxtrail` stream before it is made),
+  `POST`/`GET /v1/workload-identities` and
+  `DELETE /v1/workload-identities/{identity_id}` (Bearer API key with
+  `org:manage`: AWS roles and OIDC subjects the tenant trusts) and
+  `POST /v1/auth/token` (public, rate limited per address, and refused through
+  the console's CloudFront, whose address callers share: trades a signed STS
+  request or an OIDC token for a 15-minute `wxt_` bearer token with the
+  identity's scopes; AWS proofs must be signed for `WORKLOAD_AUDIENCE`; every refusal
+  is the same 401, whether the proof is bad or the identity unknown), and
+  `/v1/identity/*` (the shared `webbpulse.identity` issuer in
+  `domains/identity/issuer.py`: password sign-in, refresh, sign-out and sessions for
+  console users. Registration, passkeys and TOTP are off, the refresh cookie is
+  host-only on that path, and no other route accepts its tokens yet. Staging alone
+  serves `/v1/identity/e2e/users`, which creates the user the e2e run signs in as).
+  API Gateway uses explicit route keys
   (`local.api_routes`, pinned by `infra/tests/api_routes.tftest.hcl`) and no
   `$default`
 - **Database**: on-demand tables, specs in `waxtrail/db.py`, Terraform in
@@ -82,7 +112,10 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `event_time`, all in `local.main_table_global_secondary_indexes`): event
   `S#<tenant>#<org>`/`E#<20-digit seq>`, stream head `S#<tenant>#<org>`/`HEAD`,
   idempotency marker `I#<tenant>#<org>#<key>`/`I` with a 7-day TTL, dirty
-  mark `D#<tenant>#<org>`/`D`.
+  mark `D#<tenant>#<org>`/`D`, recorded filter value
+  `F#<tenant>#<org>`/`A#<action>` or `T#<target type>` (`domains/events/facets.py`,
+  put once when new), verification run `V#<tenant>#<org>`/`<run id>` with a 400-day
+  TTL (`domains/events/verify_runs.py`).
   `waxtrail-<env>-api-keys` is the shared `webbpulse.identity.api_keys` table
   and `waxtrail-<env>-rate-limits` the `webbpulse.ratelimit` table
 - **Append-only chain**: events are never updated or deleted; no role holds
@@ -125,11 +158,22 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `previous_root_hash`) to the checkpoint bucket with `If-None-Match`. A
   shredded tenant's leaves stay in as hashes alone. `prove`/`verify_proof` in
   `root_job.py` build and check inclusion proofs
+- **Exports**: `POST /v1/exports` stores a job as
+  `exports/<tenant>/<export_id>/status.json` in
+  `waxtrail-<env>-exports-<account>` and invokes `waxtrail-<env>-export`
+  (`waxtrail.export_job`, same zip, own role) asynchronously. The worker pages
+  the same query as `GET /v1/events` into one CSV or JSONL file beside it, up
+  to 400 MB. `GET /v1/exports/{export_id}` answers a 15-minute presigned URL.
+  The files are plaintext under SSE-S3 and expire after a day; a shredded
+  tenant gets 403
 - **Config**: `ENVIRONMENT`, `DYNAMODB_TABLE_PREFIX`, `DYNAMODB_ENDPOINT_URL`,
   `LOG_LEVEL`, `INGEST_RATE_LIMIT` (default 600), `INGEST_RATE_WINDOW_SECONDS`
   (default 60), `TENANT_KMS_KEY_ID` (required when deployed; an in-memory
   stand-in locally), `CHECKPOINT_BUCKET` (checkpoint and daily root functions only),
-  `ROOT_SIGNING_KEY_ID` (daily root function only)
+  `ROOT_SIGNING_KEY_ID` (daily root function only), `EXPORT_BUCKET` (API and
+  export functions), `EXPORT_FUNCTION_NAME` (API only), `EXPORT_RATE_LIMIT`
+  (default 20), `EXPORT_RATE_WINDOW_SECONDS` (default 3600),
+  `EXPORT_URL_SECONDS` (default 900)
 
 ## Deployment
 

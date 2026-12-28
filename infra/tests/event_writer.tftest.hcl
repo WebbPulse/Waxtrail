@@ -25,6 +25,25 @@ mock_provider "aws" {
 }
 
 mock_provider "aws" {
+  alias           = "use1"
+  override_during = plan
+
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+      domain_validation_options = [
+        {
+          domain_name           = "app.waxtrail.dev"
+          resource_record_name  = "_validation.app.waxtrail.dev."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_validation.acm-validations.aws."
+        },
+      ]
+    }
+  }
+}
+
+mock_provider "aws" {
   alias = "parent_dns"
 }
 
@@ -33,6 +52,25 @@ override_data {
   override_during = plan
   values = {
     version = "$LATEST"
+  }
+}
+
+override_module {
+  target          = module.identity
+  override_during = plan
+  outputs = {
+    active_signing_key_arn = "arn:aws:kms:us-west-2:123456789012:key/33333333-3333-3333-3333-333333333333"
+    identity_environment = {
+      IDENTITY_ISSUER = "https://api.staging.waxtrail.dev/v1/identity"
+    }
+  }
+}
+
+override_module {
+  target          = module.identity_users
+  override_during = plan
+  outputs = {
+    table_arns_list = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-users"]
   }
 }
 
@@ -68,6 +106,25 @@ override_resource {
   values = {
     id  = "waxtrail-staging-checkpoints-123456789012"
     arn = "arn:aws:s3:::waxtrail-staging-checkpoints-123456789012"
+  }
+}
+
+override_module {
+  target          = module.export_lambda
+  override_during = plan
+  outputs = {
+    function_name = "waxtrail-staging-export"
+    function_arn  = "arn:aws:lambda:us-west-2:123456789012:function:waxtrail-staging-export"
+    role_name     = "waxtrail-staging-export"
+  }
+}
+
+override_resource {
+  target          = aws_s3_bucket.exports
+  override_during = plan
+  values = {
+    id  = "waxtrail-staging-exports-123456789012"
+    arn = "arn:aws:s3:::waxtrail-staging-exports-123456789012"
   }
 }
 
@@ -233,5 +290,29 @@ run "failed_checkpoints_raise_an_alarm" {
   assert {
     condition     = aws_cloudwatch_metric_alarm.checkpoint_failures.period == 900 && aws_cloudwatch_metric_alarm.checkpoint_failures.treat_missing_data == "notBreaching"
     error_message = "The alarm period follows the checkpoint interval, and a quiet run that emits nothing is not a failure."
+  }
+}
+
+run "unrecorded_key_revocations_raise_an_alarm" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.unrecorded_key_revocations.namespace == "Waxtrail"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.metric_name == "KeyRevocationUnrecorded"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.dimensions["Environment"] == "staging"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.statistic == "Sum"
+    )
+    error_message = "The alarm must watch the KeyRevocationUnrecorded count the API emits for this environment."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.unrecorded_key_revocations.threshold == 0
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.evaluation_periods == 1
+      && aws_cloudwatch_metric_alarm.unrecorded_key_revocations.treat_missing_data == "notBreaching"
+    )
+    error_message = "One unrecorded revocation must raise the alarm, and none at all must not."
   }
 }

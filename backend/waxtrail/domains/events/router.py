@@ -19,8 +19,10 @@ from webbpulse.ratelimit import RateLimiter, rate_limit_headers
 from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
+from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID
 from waxtrail.domains.events.auth import Principal, require_write
-from waxtrail.domains.events.schema import EventError, ValidatedEvent, request_body_schema, validate_event
+from waxtrail.domains.events.facets import remembered_facets
+from waxtrail.domains.events.schema import EventError, EventIn, ValidatedEvent, request_body_schema, validate_event
 from waxtrail.domains.events.store import EventStore, WriteResult
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
@@ -37,6 +39,9 @@ RATE_LIMIT_NAMESPACE: Final = "ingest"
 TENANT_SHREDDED: Final = "This tenant's data was shredded, so it can no longer record events."
 """The 403 detail for a shredded tenant."""
 
+RESERVED_ACTION_PREFIX: Final = f"{SYSTEM_ORGANIZATION_ID}."
+"""What the actions of Waxtrail's own events start with, which no caller may record."""
+
 
 router = APIRouter(prefix="/v1", tags=["events"])
 
@@ -44,7 +49,13 @@ EventStatus = Literal["created", "duplicate", "invalid", "stream_busy"]
 
 
 class ResultError(BaseModel):
-    """One field-level error or warning on one event."""
+    """One field-level error or warning on one event.
+
+    Attributes:
+        loc: The path to the field.
+        code: What is wrong, as a stable code such as `too_large`.
+        msg: What is wrong, as a sentence.
+    """
 
     loc: list[str | int]
     code: str
@@ -52,7 +63,17 @@ class ResultError(BaseModel):
 
 
 class EventResult(BaseModel):
-    """The outcome of one submitted event, by its index in the batch."""
+    """The outcome of one submitted event, by its index in the batch.
+
+    Attributes:
+        index: The event's place in the batch, from 0.
+        status: What happened to the event. Send a `stream_busy` one again.
+        id: The stored event's id.
+        seq: The event's place in its organization's chain, from 1.
+        hash: The event's hash in the chain.
+        errors: Why the event was refused.
+        warnings: What was odd about an event that was stored anyway.
+    """
 
     index: int
     status: EventStatus
@@ -64,7 +85,11 @@ class EventResult(BaseModel):
 
 
 class IngestResponse(BaseModel):
-    """One result per submitted event, in request order."""
+    """One result per submitted event, in request order.
+
+    Attributes:
+        results: One result for each event.
+    """
 
     results: list[EventResult]
 
@@ -75,7 +100,7 @@ def event_store() -> EventStore:
     Returns:
         The store over the event table, sealing with the process-wide tenant keyring.
     """
-    return EventStore(repository(get_settings()), get_keyring())
+    return EventStore(repository(get_settings()), get_keyring(), remembered=remembered_facets())
 
 
 def rate_limiter() -> RateLimiter:
@@ -200,6 +225,54 @@ def _errors(errors: tuple[EventError, ...] | list[EventError]) -> list[ResultErr
     return [ResultError(loc=list(error.loc), code=error.code, msg=error.msg) for error in errors]
 
 
+def _reserved_errors(event: EventIn) -> list[EventError]:
+    """Refuse an event that claims to be one of Waxtrail's own.
+
+    Waxtrail records key changes and chain checks in each tenant's `waxtrail` stream. A caller
+    who could write there could forge that evidence, or claim its idempotency key first.
+
+    Args:
+        event: The submitted event.
+
+    Returns:
+        One error per reserved field, empty for an ordinary event.
+    """
+    errors: list[EventError] = []
+    if event.organization_id == SYSTEM_ORGANIZATION_ID:
+        errors.append(
+            EventError(
+                loc=("organization_id",),
+                code="reserved",
+                msg=f"The organization {SYSTEM_ORGANIZATION_ID} is kept for Waxtrail's own events.",
+            )
+        )
+    if event.action.startswith(RESERVED_ACTION_PREFIX):
+        errors.append(
+            EventError(
+                loc=("action",),
+                code="reserved",
+                msg=f"Actions starting with {RESERVED_ACTION_PREFIX} are kept for Waxtrail's own events.",
+            )
+        )
+    return errors
+
+
+def _checked(raw: object, received_at: datetime) -> ValidatedEvent | list[EventError]:
+    """Validate one event a caller submitted.
+
+    Args:
+        raw: The decoded event.
+        received_at: When the batch arrived.
+
+    Returns:
+        The accepted event, or every error found in it.
+    """
+    outcome = validate_event(raw, received_at=received_at)
+    if not isinstance(outcome, ValidatedEvent):
+        return outcome
+    return _reserved_errors(outcome.event) or outcome
+
+
 def _ingest(raw_events: list[object], tenant_id: str, store: EventStore, received_at: datetime) -> list[EventResult]:
     """Validate every event, store the valid ones and build the per-event results.
 
@@ -212,7 +285,7 @@ def _ingest(raw_events: list[object], tenant_id: str, store: EventStore, receive
     Returns:
         One result per event, in request order.
     """
-    checked = [validate_event(raw, received_at=received_at) for raw in raw_events]
+    checked = [_checked(raw, received_at) for raw in raw_events]
     valid = [(index, outcome) for index, outcome in enumerate(checked) if isinstance(outcome, ValidatedEvent)]
     written: dict[int, WriteResult] = store.append_batch(tenant_id, valid, received_at=received_at) if valid else {}
     results: list[EventResult] = []

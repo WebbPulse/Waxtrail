@@ -20,7 +20,7 @@ from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.events.auth import Principal, require_read
-from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints, Verification
+from waxtrail.domains.events.verify import ChainBreak, ChainVerifier, CheckpointMatch, S3Checkpoints, Verification
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
@@ -34,14 +34,26 @@ router = APIRouter(prefix="/v1", tags=["verify"])
 
 
 class HeadOut(BaseModel):
-    """Where the stream ended when verification began."""
+    """Where the stream ended when verification began.
+
+    Attributes:
+        seq: The last event's sequence.
+        hash: The last event's hash.
+    """
 
     seq: int
     hash: str
 
 
 class CheckpointOut(BaseModel):
-    """The checkpoint the chain was compared against."""
+    """The checkpoint the chain was compared against.
+
+    Attributes:
+        seq: The sequence the checkpoint recorded.
+        hash: The hash it recorded.
+        anchored_at: When it was recorded.
+        matches: Whether the chain still has that hash there.
+    """
 
     seq: int
     hash: str
@@ -50,7 +62,15 @@ class CheckpointOut(BaseModel):
 
 
 class BrokenLinkOut(BaseModel):
-    """The first place the range is not intact."""
+    """The first place the range is not intact.
+
+    Attributes:
+        seq: The sequence of the first event that is not intact.
+        reason: What is wrong there.
+        event_id: The event's id, when it could be read.
+        expected_hash: The hash that should be there.
+        actual_hash: The hash that is there.
+    """
 
     seq: int
     reason: str
@@ -60,7 +80,20 @@ class BrokenLinkOut(BaseModel):
 
 
 class VerifyResponse(BaseModel):
-    """The outcome of verifying one page of a stream."""
+    """The outcome of verifying one page of a stream.
+
+    Attributes:
+        ok: Whether every event checked was intact.
+        organization_id: The organization.
+        head: Where the chain ended when the check began.
+        from_seq: The first sequence checked.
+        to_seq: The last sequence checked.
+        checked: How many events were checked.
+        checkpoint: The stored checkpoint the chain was compared against, if there was one.
+        broken_link: Where the chain is broken, when `ok` is false.
+        next_from_seq: Send this as `from_seq` to check the next page. Absent when the check is
+            done.
+    """
 
     ok: bool
     organization_id: str
@@ -102,6 +135,45 @@ def chain_verifier() -> ChainVerifier:
     return ChainVerifier(repository(settings), keyring, checkpoints)
 
 
+def checkpoint_out(match: CheckpointMatch | None) -> CheckpointOut | None:
+    """Render the checkpoint a chain was compared against.
+
+    Args:
+        match: The comparison, or None when there was none.
+
+    Returns:
+        The rendered checkpoint, or None.
+    """
+    if match is None:
+        return None
+    return CheckpointOut(
+        seq=match.checkpoint.seq,
+        hash=match.checkpoint.hash,
+        anchored_at=match.checkpoint.anchored_at,
+        matches=match.matches,
+    )
+
+
+def broken_link_out(broken: ChainBreak | None) -> BrokenLinkOut | None:
+    """Render where a chain broke.
+
+    Args:
+        broken: The break, or None for an intact chain.
+
+    Returns:
+        The rendered break, or None.
+    """
+    if broken is None:
+        return None
+    return BrokenLinkOut(
+        seq=broken.seq,
+        reason=broken.reason,
+        event_id=broken.event_id,
+        expected_hash=broken.expected_hash,
+        actual_hash=broken.actual_hash,
+    )
+
+
 def _response(organization_id: str, verification: Verification) -> VerifyResponse:
     """Render a verification.
 
@@ -112,8 +184,6 @@ def _response(organization_id: str, verification: Verification) -> VerifyRespons
     Returns:
         The response body.
     """
-    match = verification.checkpoint
-    broken = verification.chain_break
     return VerifyResponse(
         ok=verification.ok,
         organization_id=organization_id,
@@ -121,23 +191,8 @@ def _response(organization_id: str, verification: Verification) -> VerifyRespons
         from_seq=verification.from_seq,
         to_seq=verification.to_seq,
         checked=verification.checked,
-        checkpoint=None
-        if match is None
-        else CheckpointOut(
-            seq=match.checkpoint.seq,
-            hash=match.checkpoint.hash,
-            anchored_at=match.checkpoint.anchored_at,
-            matches=match.matches,
-        ),
-        broken_link=None
-        if broken is None
-        else BrokenLinkOut(
-            seq=broken.seq,
-            reason=broken.reason,
-            event_id=broken.event_id,
-            expected_hash=broken.expected_hash,
-            actual_hash=broken.actual_hash,
-        ),
+        checkpoint=checkpoint_out(verification.checkpoint),
+        broken_link=broken_link_out(verification.chain_break),
         next_from_seq=verification.next_from_seq,
     )
 

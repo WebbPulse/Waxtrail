@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from boto3.dynamodb.conditions import Attr, ConditionBase, Key
+from webbpulse.listing import ListTotal, count_within_budget
 from webbpulse.tenancy import OrgKeyMissing, OrgShredded
 from webbpulse.tenancy.sealed import EnvelopeOpenFailed, InvalidEnvelope
 
@@ -40,6 +41,7 @@ from waxtrail.domains.events.store import (
     action_partition,
     actor_partition,
     event_bindings,
+    event_sk,
     iso,
     open_record,
     organization_partition,
@@ -67,6 +69,9 @@ MAX_LIMIT: Final = 100
 
 READ_BUDGET: Final = 1000
 """The most index entries one page reads before it stops and hands back a cursor."""
+
+COUNT_PAGE_BUDGET: Final = 3
+"""The most index pages, up to 1 MB each, one count reads before it answers a lower bound."""
 
 INDEX_PARTITIONS: Final = {
     BY_ORGANIZATION: ORGANIZATION_PK,
@@ -290,7 +295,7 @@ def _position(item: Mapping[str, object]) -> int:
 
 
 class EventQuery:
-    """Lists an organization's events through the query indexes."""
+    """Lists an organization's events through the query indexes, or reads one by its sequence."""
 
     def __init__(
         self,
@@ -298,6 +303,8 @@ class EventQuery:
         keyring: SealingKeyring,
         *,
         read_budget: int = READ_BUDGET,
+        count_page_budget: int = COUNT_PAGE_BUDGET,
+        count_page_size: int | None = None,
     ) -> None:
         """Bind the query to the event table and the tenant keyring.
 
@@ -305,10 +312,14 @@ class EventQuery:
             repository: The event table.
             keyring: Opens events and seals cursors.
             read_budget: The most index entries one page reads.
+            count_page_budget: The most index pages one count reads.
+            count_page_size: The most index entries on one counted page, or None for DynamoDB's 1 MB.
         """
         self._repo = repository
         self._keyring = keyring
         self._read_budget = read_budget
+        self._count_page_budget = count_page_budget
+        self._count_page_size = count_page_size
 
     def list_events(
         self,
@@ -341,6 +352,58 @@ class EventQuery:
         events = self._events(tenant_id, filters.organization_id, entries)
         sealed = None if next_key is None else self._seal_cursor(tenant_id, filters, chosen, fingerprint, next_key)
         return EventPage(events=events, cursor=sealed)
+
+    def count_events(self, tenant_id: str, filters: EventFilter) -> ListTotal:
+        """Count the events a filter set lists, on the same index and conditions as the listing.
+
+        DynamoDB counts the entries without returning them. The walk is bounded, so a very
+        large listing answers how many events it is known to hold at least.
+
+        Args:
+            tenant_id: The caller's tenant; no other tenant's events are counted.
+            filters: What to count.
+
+        Returns:
+            The total, exact or a lower bound.
+
+        Raises:
+            OrgShredded: When the tenant was shredded.
+        """
+        try:
+            self._keyring.require_live(tenant_id)
+        except OrgShredded:
+            raise
+        except OrgKeyMissing:
+            return ListTotal.exact(0)
+        chosen = plan(tenant_id, filters)
+        pages = self._repo.count_pages(
+            chosen.key_condition,
+            page_size=self._count_page_size,
+            index_name=chosen.index,
+            filter_expression=chosen.filter_expression,
+        )
+        return count_within_budget(pages, max_pages=self._count_page_budget)
+
+    def read_event(self, tenant_id: str, organization_id: str, seq: int) -> dict[str, JsonValue] | None:
+        """Read one event by its position in an organization's stream.
+
+        Args:
+            tenant_id: The caller's tenant; no other tenant's events can be read.
+            organization_id: The organization whose stream holds the event.
+            seq: The event's sequence.
+
+        Returns:
+            The opened record, or None when the stream has no event at that sequence.
+
+        Raises:
+            OrgShredded: When the tenant was shredded.
+            UnreadableEventError: When the event fails its integrity check.
+        """
+        pk = stream_pk(tenant_id, organization_id)
+        item = self._repo.get({"PK": pk, "SK": event_sk(seq)}, consistent=True)
+        if item is None:
+            return None
+        return self._open(pk, item, self._keyring.opener(tenant_id, purpose=EVENT_PURPOSE))
 
     def _entries(
         self, chosen: _Plan, limit: int, start: dict[str, str] | None

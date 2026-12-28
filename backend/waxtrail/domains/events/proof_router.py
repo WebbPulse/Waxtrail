@@ -51,7 +51,14 @@ router = APIRouter(prefix="/v1", tags=["proof"])
 
 
 class ProofResponse(BaseModel):
-    """A stream's inclusion proof, with the signed root it leads to."""
+    """A stream's inclusion proof, with the signed root it leads to.
+
+    Attributes:
+        organization_id: The organization.
+        proof: The path from the organization's chain to the day's root.
+        statement: The day's root, as it was signed.
+        signature: The signature over the statement.
+    """
 
     organization_id: str
     proof: InclusionProof

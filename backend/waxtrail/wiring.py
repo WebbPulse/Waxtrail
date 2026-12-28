@@ -40,12 +40,37 @@ def _events_routers() -> Sequence[APIRouter]:
     Returns:
         The events domain's routers.
     """
+    from waxtrail.domains.events.facets_router import router as facets_router  # noqa: PLC0415
     from waxtrail.domains.events.proof_router import router as proof_router  # noqa: PLC0415
     from waxtrail.domains.events.query_router import router as query_router  # noqa: PLC0415
     from waxtrail.domains.events.router import router  # noqa: PLC0415
     from waxtrail.domains.events.verify_router import router as verify_router  # noqa: PLC0415
+    from waxtrail.domains.events.verify_runs_router import router as verify_runs_router  # noqa: PLC0415
 
-    return [router, query_router, verify_router, proof_router]
+    return [router, query_router, facets_router, verify_router, verify_runs_router, proof_router]
+
+
+def _identity_routers() -> Sequence[APIRouter]:
+    """Import and return the identity domain's routers.
+
+    Returns:
+        The identity domain's routers.
+    """
+    from waxtrail.domains.identity.issuer import build_issuer_routers  # noqa: PLC0415
+    from waxtrail.domains.identity.router import router  # noqa: PLC0415
+
+    return [router, *build_issuer_routers(get_settings())]
+
+
+def _exports_routers() -> Sequence[APIRouter]:
+    """Import and return the exports domain's routers.
+
+    Returns:
+        The exports domain's routers.
+    """
+    from waxtrail.domains.exports.router import router  # noqa: PLC0415
+
+    return [router]
 
 
 def _api_keys_routers() -> Sequence[APIRouter]:
@@ -57,6 +82,17 @@ def _api_keys_routers() -> Sequence[APIRouter]:
     from waxtrail.domains.api_keys.router import build_router  # noqa: PLC0415
 
     return [build_router()]
+
+
+def _workloads_routers() -> Sequence[APIRouter]:
+    """Import and return the workloads domain's routers.
+
+    Returns:
+        The workloads domain's routers.
+    """
+    from waxtrail.domains.workloads.router import router  # noqa: PLC0415
+
+    return [router]
 
 
 DOMAINS: Final = composition.DomainRegistry(
@@ -76,11 +112,32 @@ DOMAINS: Final = composition.DomainRegistry(
             repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
         ),
         composition.Domain(
+            name="identity",
+            title="Waxtrail identity",
+            load_routers=_identity_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main", "api-keys"),
+        ),
+        composition.Domain(
+            name="exports",
+            title="Waxtrail exports",
+            load_routers=_exports_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
+        ),
+        composition.Domain(
             name="api_keys",
             title="Waxtrail API keys",
             load_routers=_api_keys_routers,
             service_name_template=SERVICE_NAME_TEMPLATE,
             repositories=("main", "api-keys", "tenant-keys"),
+        ),
+        composition.Domain(
+            name="workloads",
+            title="Waxtrail workload identities",
+            load_routers=_workloads_routers,
+            service_name_template=SERVICE_NAME_TEMPLATE,
+            repositories=("main", "api-keys", "rate-limits", "tenant-keys"),
         ),
     ]
 )

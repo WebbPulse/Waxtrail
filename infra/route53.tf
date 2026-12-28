@@ -6,6 +6,11 @@ locals {
 
   staging_zone_name    = "staging.${var.domain_name}"
   staging_zone_enabled = var.environment == "staging" && var.parent_route53_zone_id != null && var.route53_write_role_arn != null
+
+  environment_zone_enabled = local.apex_zone_enabled || local.staging_zone_enabled
+  environment_domain       = local.apex_zone_enabled ? var.domain_name : local.staging_zone_name
+
+  environment_zone_id = local.apex_zone_enabled ? one(aws_route53_zone.apex[*].zone_id) : module.staging_dns.zone_id
 }
 
 import {

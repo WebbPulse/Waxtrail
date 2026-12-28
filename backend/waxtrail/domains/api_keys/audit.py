@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from waxtrail.domains.events.schema import ValidatedEvent, validate_event
+from waxtrail.domains.workloads.store import is_identity_id
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -31,6 +32,19 @@ TARGET_TYPE: Final = "api_key"
 
 class AuditEventRejectedError(RuntimeError):
     """A key lifecycle event failed validation, which means the event builder is wrong."""
+
+
+def credential_actor(credential_id: str) -> dict[str, JsonValue]:
+    """Build the actor of an event Waxtrail records about what a credential did.
+
+    Args:
+        credential_id: The id of the API key or workload identity.
+
+    Returns:
+        The actor, whose kind and credential kind say which of the two it is.
+    """
+    kind = "workload_identity" if is_identity_id(credential_id) else "api_key"
+    return {"id": credential_id, "kind": kind, "credential": {"id": credential_id, "kind": kind}}
 
 
 def key_event(change: ApiKeyEvent, occurred_at: datetime) -> ValidatedEvent:
@@ -57,11 +71,7 @@ def key_event(change: ApiKeyEvent, occurred_at: datetime) -> ValidatedEvent:
         "organization_id": SYSTEM_ORGANIZATION_ID,
         "action": f"{ACTION_PREFIX}.{change.change}",
         "occurred_at": occurred_at.isoformat(),
-        "actor": {
-            "id": actor_id,
-            "kind": "api_key",
-            "credential": {"id": actor_id, "kind": "api_key"},
-        },
+        "actor": credential_actor(actor_id),
         "target": {"type": TARGET_TYPE, "id": record.revoke_handle, "label": record.name},
         "payload": payload,
     }

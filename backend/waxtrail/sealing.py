@@ -390,6 +390,18 @@ class SealingKeyring:
         provider = self._loop.run(self._opening_key(tenant, sealed.kid))
         return open_object(provider, tenant, sealed, context=_object_context(tenant, object_key))
 
+    def require_live(self, org_id: str) -> None:
+        """Check that a tenant's KEK is live, for a reader of its unsealed attributes.
+
+        Args:
+            org_id: The tenant the caller acts for.
+
+        Raises:
+            OrgShredded: When the tenant was shredded.
+            OrgKeyMissing: When the tenant has no KEK.
+        """
+        self._loop.run(self._require_live(parse_org_id(org_id)))
+
     def shred(self, org_id: str) -> ShredReceipt:
         """Destroy every KEK a tenant has, making everything sealed for it unreadable for good.
 

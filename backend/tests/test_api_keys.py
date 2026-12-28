@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from boto3.dynamodb.conditions import Key
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, hash_key, mint
+from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import repository
 from waxtrail.domains.api_keys.audit import SYSTEM_ORGANIZATION_ID
 from waxtrail.domains.events.store import BUSY, EVENT_PURPOSE, EventStore, event_bindings, open_record, stream_pk
-from waxtrail.sealing import get_keyring
+from waxtrail.metrics import UNRECORDED_METRIC
+from waxtrail.sealing import UnreadableTenantKeyError, get_keyring, reset_keyring_cache
 from waxtrail.settings import get_settings
 
 from .tenants import TENANT_A, TENANT_B
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     import httpx2
     from fastapi.testclient import TestClient
@@ -341,3 +344,74 @@ def test_unrecorded_change_is_not_made(
     assert revoked.status_code == 503
     assert len(key_store().list_for_tenant(TENANT_A)) == 2
     assert ingest(client, live["secret"]).status_code == 200
+
+
+def break_tenant_key(tenant_id: str) -> None:
+    """Rewrite a tenant's stored encryption key in the format used before the shared keyring.
+
+    Args:
+        tenant_id: The tenant.
+    """
+    keys = repository(get_settings(), "tenant-keys")
+    keys.put({"pk": f"{tenant_id}#KEK", "sk": "0001", "wrapped_kek": b"old", "kms_key_id": "key"})
+    reset_keyring_cache()
+
+
+def shred_tenant_key(tenant_id: str) -> None:
+    """Destroy a tenant's encryption key.
+
+    Args:
+        tenant_id: The tenant.
+    """
+    get_keyring().shred(tenant_id)
+
+
+@pytest.mark.parametrize("loss", [(break_tenant_key, "UnreadableTenantKeyError"), (shred_tenant_key, "OrgShredded")])
+def test_a_key_is_revoked_even_when_its_audit_event_cannot_be_sealed(
+    client: TestClient,
+    admin: dict[str, str],
+    loss: tuple[Callable[[str], None], str],
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The key and the key it minted stop working, and each missing event is logged and counted."""
+    lose_key, reason = loss
+    parent = create(client, admin, ADMIN_SCOPES).json()
+    child = create(client, {"Authorization": f"Bearer {parent['secret']}"}).json()
+    lose_key(TENANT_A)
+    capsys.readouterr()
+
+    revoked = client.delete(f"/v1/api-keys/{parent['key_id']}", headers=admin)
+
+    assert revoked.status_code == 204
+    assert ingest(client, parent["secret"]).status_code == 401
+    assert ingest(client, child["secret"]).status_code == 401
+    for key in (parent, child):
+        assert f"Revoking key {key['key_id']} of tenant {TENANT_A}" in caplog.text
+        assert key["secret"] not in caplog.text
+    metrics = [json.loads(line) for line in capsys.readouterr().out.splitlines() if UNRECORDED_METRIC in line]
+    assert [line["Environment"] for line in metrics] == [get_settings().environment] * 2
+    assert [line[UNRECORDED_METRIC] for line in metrics] == [1, 1]
+    assert {(line["tenant_id"], line["key_id"], line["reason"]) for line in metrics} == {
+        (TENANT_A, key["key_id"], reason) for key in (parent, child)
+    }
+
+
+@pytest.mark.parametrize(
+    ("lose_key", "error"), [(break_tenant_key, UnreadableTenantKeyError), (shred_tenant_key, OrgShredded)]
+)
+def test_no_key_is_made_when_its_audit_event_cannot_be_sealed(
+    client: TestClient, admin: dict[str, str], lose_key: Callable[[str], None], error: type[Exception]
+) -> None:
+    """Only a revocation goes ahead unrecorded: create and rotate still fail and store nothing."""
+    live = create(client, admin).json()
+    lose_key(TENANT_A)
+
+    with pytest.raises(error):
+        create(client, admin)
+    with pytest.raises(error):
+        client.post(f"/v1/api-keys/{live['key_id']}/rotate", headers=admin)
+
+    records = key_store().list_for_tenant(TENANT_A)
+    assert len(records) == 2
+    assert not any(record.is_revoked or record.is_superseded for record in records)

@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
@@ -24,16 +23,14 @@ from webbpulse.tenancy.core import new_org_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from e2e.isolation_tenants import ORGANIZATION_ID, STAGING_SSM_PREFIX, TENANT_PARAMETERS
+from e2e.isolation_tenants import STAGING_SSM_PREFIX, TENANT_PARAMETERS, seed_event
+from e2e.local_tenants import ADMIN_SCOPES
 
 if TYPE_CHECKING:
     from webbpulse.identity.api_keys import ApiKeyStore
 
 TABLE_PREFIX: Final = "waxtrail-staging"
 """The staging tables' name prefix."""
-
-ADMIN_SCOPES: Final = ("org:manage", "events:read", "events:write")
-"""The scopes of a test tenant's key: every scope the suite's reads and the seed event need."""
 
 
 class Parameters(Protocol):
@@ -99,23 +96,22 @@ class SsmParameters:
         )
 
 
-def record_seed_event(api: httpx.Client, api_key: str) -> None:
+def record_seed_event(api: httpx.Client, tenant_id: str, api_key: str) -> None:
     """Record the one event the suite reads back as the tenant's own.
+
+    Its action and target type name the tenant, so another tenant's facets carrying either is a leak.
 
     Args:
         api: A client whose base URL is the API's.
+        tenant_id: The tenant.
         api_key: The tenant's key.
 
     Raises:
         RuntimeError: When the API did not store the event.
     """
-    event = {
-        "organization_id": ORGANIZATION_ID,
-        "action": "isolation.seeded",
-        "occurred_at": datetime.now(UTC).isoformat(),
-        "actor": {"id": "isolation-e2e"},
-    }
-    response = api.post("/v1/events", headers={"Authorization": f"Bearer {api_key}"}, json={"events": [event]})
+    response = api.post(
+        "/v1/events", headers={"Authorization": f"Bearer {api_key}"}, json={"events": [seed_event(tenant_id)]}
+    )
     if response.status_code != HTTPStatus.OK or response.json()["results"][0]["status"] != "created":
         message = f"The seed event was not stored: the API answered {response.status_code}"
         raise RuntimeError(message)
@@ -147,7 +143,7 @@ def provision(name: str, parameters: Parameters, store: ApiKeyStore, api: httpx.
         store=store,
     )
     try:
-        record_seed_event(api, minted.plaintext)
+        record_seed_event(api, tenant_id, minted.plaintext)
         parameters.create(name, json.dumps({"tenant_id": tenant_id, "api_key": minted.plaintext}))
     except BaseException:
         store.revoke(minted.record.key_hash)

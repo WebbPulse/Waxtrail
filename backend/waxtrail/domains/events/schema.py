@@ -51,7 +51,19 @@ MAX_FUTURE: Final = timedelta(minutes=5)
 """How far after receipt `occurred_at` may lie, to absorb producer clock skew."""
 
 KNOWN_ACTOR_KINDS: Final = frozenset(
-    {"user", "service", "agent", "system", "api_key", "github", "gitlab", "slack", "discord", "linear"}
+    {
+        "user",
+        "service",
+        "agent",
+        "system",
+        "api_key",
+        "workload_identity",
+        "github",
+        "gitlab",
+        "slack",
+        "discord",
+        "linear",
+    }
 )
 """Actor kinds stored without a warning. Any other kind matching the pattern is stored with one."""
 
@@ -89,7 +101,9 @@ FLOAT_EXACT_LIMIT: Final = 2**53
 ActionName = Annotated[str, StringConstraints(max_length=128, pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$")]
 ActorKind = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
 IdempotencyKey = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")]
-OrganizationId = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^[^#]+$")]
+OrganizationId = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^([^#]*[^#.][^#]*|\.{3,})$")]
+"""An organization's id, except `.` and `..`, which any URL naming the organization would drop as path segments."""
+
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 Label = Annotated[str, StringConstraints(max_length=256)]
 TraceField = Annotated[str, StringConstraints(min_length=1, max_length=128)]
@@ -98,16 +112,27 @@ JsonObject = dict[str, JsonValue]
 
 
 class Credential(BaseModel):
-    """The credential an actor authenticated with, by id only, never its secret."""
+    """The credential an actor authenticated with, by id only, never its secret.
+
+    Attributes:
+        id: The credential's id, never its secret.
+        kind: What kind of credential it is.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     id: Identifier
-    kind: Literal["api_key", "oauth_client", "integration"]
+    kind: Literal["api_key", "workload_identity", "oauth_client", "integration"]
 
 
 class OnBehalfOf(BaseModel):
-    """The principal an agent, API key or connected app acted for."""
+    """The principal an agent, API key or connected app acted for.
+
+    Attributes:
+        id: Your id for the principal.
+        kind: What kind of principal it is.
+        name: A readable name to show for it.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -117,7 +142,20 @@ class OnBehalfOf(BaseModel):
 
 
 class Actor(BaseModel):
-    """Who performed the action."""
+    """Who performed the action.
+
+    Attributes:
+        id: Your id for the actor.
+        kind: What kind of actor it is. An event with a kind Waxtrail doesn't know is stored with a
+            warning.
+        name: A readable name to show for the actor.
+        source: Where the actor acted from, such as `web` or `cli`.
+        ip: The IP address the actor used, IPv4 or IPv6.
+        amr: How the actor signed in, as authentication method references such as `mfa`.
+        credential: The credential the actor used.
+        on_behalf_of: Who the actor was acting for.
+        parent_id: The id of the actor that started this one, such as the agent behind a subagent.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -133,7 +171,14 @@ class Actor(BaseModel):
 
 
 class Target(BaseModel):
-    """What the action was performed on."""
+    """What the action was performed on.
+
+    Attributes:
+        type: What kind of thing it is, such as `document`.
+        id: Your id for it.
+        label: A readable name to show for it.
+        version: Which version of it the action touched.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -144,7 +189,14 @@ class Target(BaseModel):
 
 
 class Context(BaseModel):
-    """Request context: typed trace fields plus free-form keys."""
+    """Request context: typed trace fields plus free-form keys.
+
+    Attributes:
+        request_id: The id of the request the action was part of.
+        correlation_id: An id shared by every event of one larger operation.
+        cause: The id of what led to the action.
+        environment: The environment it happened in, such as `production`.
+    """
 
     model_config = ConfigDict(extra="allow")
 
@@ -155,7 +207,26 @@ class Context(BaseModel):
 
 
 class EventIn(BaseModel):
-    """One event as a tenant submits it."""
+    """One event as a tenant submits it.
+
+    Attributes:
+        idempotency_key: Makes a retry safe. For 7 days, the same key in the same organization
+            answers with the event already stored.
+        organization_id: Which of your customers or workspaces the event belongs to. Each one has
+            its own hash chain.
+        action: What happened, as 2 to 4 lowercase words joined by dots, such as `document.delete`.
+        occurred_at: When it happened, with a time zone. It may be up to 7 days in the past or 5
+            minutes in the future.
+        actor: Who did it.
+        target: What it was done to.
+        context: Details of the request, up to 2 KiB. You can add keys of your own.
+        payload: Any other details of the event. Values that look like secrets are removed.
+        before: The target before the change. Values that look like secrets are removed.
+        after: The target after the change. Values that look like secrets are removed.
+        outcome: Whether the action succeeded, was denied or failed.
+        dry_run: Whether it was only a rehearsal that changed nothing.
+        reason: Why it was done, up to 1 KiB.
+    """
 
     model_config = ConfigDict(extra="forbid")
 

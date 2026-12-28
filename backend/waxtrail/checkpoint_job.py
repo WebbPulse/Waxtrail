@@ -35,6 +35,7 @@ from webbpulse.tenancy import OrgShredded
 
 from waxtrail.db import DIRTY, DIRTY_SHARD, DIRTY_SHARDS, repository
 from waxtrail.domains.events.store import DIRTY_PREFIX, DIRTY_SK, HEAD_SK, StreamHead, iso
+from waxtrail.metrics import METRIC_NAMESPACE
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 
@@ -54,9 +55,6 @@ _LOG: Final = logging.getLogger(__name__)
 
 MAX_HEADS_PER_SHARD: Final = 500
 """The most heads one run handles from one shard, failures not counted; the rest wait."""
-
-METRIC_NAMESPACE: Final = "Waxtrail"
-"""The CloudWatch namespace of the job's embedded metrics."""
 
 FAILED_METRIC: Final = "CheckpointFailed"
 """The metric counting heads a run could not anchor; the alarm fires on any."""
