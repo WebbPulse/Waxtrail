@@ -1,5 +1,5 @@
 locals {
-  api_routes = [
+  api_routes = concat([
     "GET /health",
     "GET /",
     "POST /v1/events",
@@ -21,7 +21,7 @@ locals {
     "GET /v1/api-keys",
     "DELETE /v1/api-keys/{key_id}",
     "POST /v1/api-keys/{key_id}/rotate",
-  ]
+  ], local.identity_routes)
 
   staging_gate_exempt_routes = ["POST /v1/events", "POST /v1/auth/token"]
 

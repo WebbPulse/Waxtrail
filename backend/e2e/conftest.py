@@ -1,8 +1,9 @@
 """Fixtures the `webbpulse.e2e` plugin cannot know about Waxtrail.
 
 The OpenAPI document is built from the same factory the deployed function uses, so it
-describes exactly the commit under test. Waxtrail has no sign-in yet, so every case that
-signs in, mints a token or writes is skipped in every environment.
+describes exactly the commit under test. No API route accepts a signed-in person yet, so
+every shared case that signs in, mints a token or writes is skipped in every environment.
+`test_sign_in.py` covers the issuer itself.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ DOCUMENT_ENVIRONMENT: Final = {
 }
 """Settings that let the app factory build without AWS."""
 
-NO_SIGN_IN_REASON: Final = "Waxtrail has no sign-in yet, so there is no user to sign in as and nothing to write."
+NO_SIGN_IN_REASON: Final = "No API route accepts a signed-in person yet; test_sign_in.py covers the issuer."
 
 SIGN_IN_FIXTURES: Final = frozenset(
     {"api", "user_session", "stepped_up_session", "credentials", "ephemeral_user", "admin_mint_token", "minted_subject"}
@@ -37,7 +38,7 @@ SIGN_IN_FIXTURES: Final = frozenset(
 """Plugin fixtures that sign in or mint."""
 
 NO_SIGN_IN_GROUPS: Final = frozenset({"TestIdentity"})
-"""Plugin groups that exercise an identity service Waxtrail does not run."""
+"""Plugin groups that call the API as a signed-in person, or read the issuer past the staging gate."""
 
 SCHEMA_ONLY_PATHS: Final = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 """Paths FastAPI adds for its own documentation, which the gateway does not route."""

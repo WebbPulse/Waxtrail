@@ -12,15 +12,23 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from webbpulse.e2e.isolation import fastapi_routes
+from webbpulse.identity.users import USERS_TABLE_SPEC
 
 from waxtrail.db import MAIN_TABLE
 from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
+from waxtrail.wiring import build_app
 
 INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
 
 DYNAMODB_TF: Final = INFRA / "dynamodb.tf"
 
 CHECKPOINTS_TF: Final = INFRA / "checkpoints.tf"
+
+IDENTITY_TF: Final = INFRA / "identity.tf"
+
+ISSUER_HEALTH: Final = "GET /v1/identity/health"
+"""The issuer's own health route, which nothing calls because `GET /health` covers the function."""
 
 _STRING: Final = re.compile(r'"([^"]*)"')
 
@@ -196,6 +204,41 @@ def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:
     assert _field(head, "hash_key") == MAIN_TABLE.partition_key.name
     assert _field(head, "range_key") == (None if sort_key is None else sort_key.name)
     assert _field(head, "ttl_attribute") == MAIN_TABLE.ttl_attribute
+
+
+def test_the_users_table_matches_the_issuers_spec() -> None:
+    """The users table has the key and the email index the issuer looks people up by."""
+    users = _block(IDENTITY_TF.read_text(), USERS_TABLE_SPEC.logical_name, "{", "}")
+    head, indexes = users.split("global_secondary_indexes", maxsplit=1)
+    (index,) = USERS_TABLE_SPEC.gsis
+
+    assert _field(head, "hash_key") == USERS_TABLE_SPEC.partition_key.name
+    assert re.findall(r'name\s*=\s*"([^"]+)",\s*hash_key\s*=\s*"([^"]+)"', indexes) == [
+        (index.name, index.hash_key.name)
+    ]
+
+
+@pytest.mark.usefixtures("aws_credentials")
+def test_the_gateway_routes_every_sign_in_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each environment routes exactly what its issuer serves, so nothing answers 404 at the gateway."""
+    text = IDENTITY_TF.read_text()
+    public = set(_STRING.findall(_block(text, "identity_public_routes", "[", "]")))
+    staging_only = set(_STRING.findall(_block(text, "identity_ephemeral_user_routes", "[", "]")))
+
+    def served() -> set[str]:
+        """List the sign-in routes the app serves.
+
+        Returns:
+            The routes, each as its API Gateway route key.
+        """
+        return {f"{method} {path}" for method, path in fastapi_routes(build_app()) if path.startswith("/v1/identity/")}
+
+    production = served()
+    monkeypatch.setenv("IDENTITY_EPHEMERAL_USERS_ENABLED", "true")
+    staging = served()
+
+    assert production - {ISSUER_HEALTH} == public
+    assert staging - production - {"POST /v1/identity/e2e/users/sweep"} >= staging_only
 
 
 def test_the_checkpoint_role_may_delete_exactly_dirty_marks() -> None:
