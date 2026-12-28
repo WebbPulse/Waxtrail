@@ -9,24 +9,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache
-from typing import TYPE_CHECKING, Annotated, Final, get_args
+from typing import Annotated, Final, get_args
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 from webbpulse.config import DEPLOYED_ENVIRONMENTS
-from webbpulse.dynamodb import Repository
 from webbpulse.identity import InvalidToken, TokenService, is_browser_session
 from webbpulse.identity.local_signer import signing_client
 from webbpulse.tenancy.core import OrgPermission, can_in_org
-from webbpulse.tenancy.store import DynamoOrgDirectory
+from webbpulse.tenancy.store import DynamoOrgDirectory  # noqa: TC002
 
-from waxtrail.db import DIRECTORY_TABLE, MEMBERS_TABLE
+from waxtrail.domains.identity.directory import org_directory
 from waxtrail.domains.identity.issuer import build_identity_settings, issuer_configured
 from waxtrail.settings import get_settings
-
-if TYPE_CHECKING:
-    from webbpulse.dynamodb import Item, Key
 
 NO_TENANT: Final = "You are signed in, but you do not belong to an active Waxtrail tenant."
 """The 403 detail for a person with no live membership."""
@@ -59,46 +55,6 @@ class Member:
     user_id: str
     tenant_id: str
     permissions: frozenset[OrgPermission]
-
-
-class ConsistentRepository(Repository):
-    """A repository whose single reads are strongly consistent unless told otherwise."""
-
-    def get(self, key: Key, *, consistent: bool = True) -> Item | None:
-        """Fetch one item by its full primary key.
-
-        Args:
-            key: The primary key.
-            consistent: Whether to read the latest write, true by default.
-
-        Returns:
-            The item, or None when it is absent.
-        """
-        return super().get(key, consistent=consistent)
-
-
-def org_directory() -> DynamoOrgDirectory:
-    """Return the org directory, a dependency tests can override.
-
-    Returns:
-        The directory over this deployment's `org-directory` and `org-members` tables.
-    """
-    settings = get_settings()
-
-    def table(name: str) -> ConsistentRepository:
-        """Open one of the directory's tables.
-
-        Args:
-            name: The table's logical name.
-
-        Returns:
-            The repository.
-        """
-        return ConsistentRepository(
-            name, prefix=settings.dynamodb_table_prefix, endpoint_url=settings.dynamodb_endpoint_url
-        )
-
-    return DynamoOrgDirectory(table(DIRECTORY_TABLE), table(MEMBERS_TABLE))
 
 
 @cache
