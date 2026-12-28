@@ -67,7 +67,12 @@ router = APIRouter(prefix="/v1", tags=["verify"])
 
 
 class VerifyRunRequest(BaseModel):
-    """Which organization to verify, and which run to continue."""
+    """Which organization to verify, and which run to continue.
+
+    Attributes:
+        organization_id: The organization to check.
+        run_id: The run to continue. Leave it out to start one.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -76,7 +81,21 @@ class VerifyRunRequest(BaseModel):
 
 
 class VerifyRunResponse(BaseModel):
-    """One recorded check of an organization's whole chain."""
+    """One recorded check of an organization's whole chain.
+
+    Attributes:
+        run_id: The run's id. Send it to continue the run.
+        organization_id: The organization.
+        status: How the run stands.
+        started_at: When the run started.
+        updated_at: When its last page was checked.
+        key_id: The id of the API key or workload identity that started it.
+        to_seq: The last sequence checked so far.
+        checked: How many events were checked so far.
+        head_seq: Where the chain ended when the last page was checked.
+        checkpoint: The newest stored checkpoint the chain was compared against, if there was one.
+        broken_link: Where the chain is broken, when the run failed.
+    """
 
     run_id: str
     organization_id: str
@@ -92,7 +111,12 @@ class VerifyRunResponse(BaseModel):
 
 
 class VerifyRunPage(BaseModel):
-    """One page of an organization's runs, newest first."""
+    """One page of an organization's runs, newest first.
+
+    Attributes:
+        runs: The runs.
+        next_cursor: Send this as `cursor` to read the next page. Null on the last page.
+    """
 
     runs: list[VerifyRunResponse]
     next_cursor: str | None = None

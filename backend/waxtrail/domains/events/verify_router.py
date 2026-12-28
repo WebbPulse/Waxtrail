@@ -34,14 +34,26 @@ router = APIRouter(prefix="/v1", tags=["verify"])
 
 
 class HeadOut(BaseModel):
-    """Where the stream ended when verification began."""
+    """Where the stream ended when verification began.
+
+    Attributes:
+        seq: The last event's sequence.
+        hash: The last event's hash.
+    """
 
     seq: int
     hash: str
 
 
 class CheckpointOut(BaseModel):
-    """The checkpoint the chain was compared against."""
+    """The checkpoint the chain was compared against.
+
+    Attributes:
+        seq: The sequence the checkpoint recorded.
+        hash: The hash it recorded.
+        anchored_at: When it was recorded.
+        matches: Whether the chain still has that hash there.
+    """
 
     seq: int
     hash: str
@@ -50,7 +62,15 @@ class CheckpointOut(BaseModel):
 
 
 class BrokenLinkOut(BaseModel):
-    """The first place the range is not intact."""
+    """The first place the range is not intact.
+
+    Attributes:
+        seq: The sequence of the first event that is not intact.
+        reason: What is wrong there.
+        event_id: The event's id, when it could be read.
+        expected_hash: The hash that should be there.
+        actual_hash: The hash that is there.
+    """
 
     seq: int
     reason: str
@@ -60,7 +80,20 @@ class BrokenLinkOut(BaseModel):
 
 
 class VerifyResponse(BaseModel):
-    """The outcome of verifying one page of a stream."""
+    """The outcome of verifying one page of a stream.
+
+    Attributes:
+        ok: Whether every event checked was intact.
+        organization_id: The organization.
+        head: Where the chain ended when the check began.
+        from_seq: The first sequence checked.
+        to_seq: The last sequence checked.
+        checked: How many events were checked.
+        checkpoint: The stored checkpoint the chain was compared against, if there was one.
+        broken_link: Where the chain is broken, when `ok` is false.
+        next_from_seq: Send this as `from_seq` to check the next page. Absent when the check is
+            done.
+    """
 
     ok: bool
     organization_id: str

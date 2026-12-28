@@ -5,8 +5,10 @@
 
 import { Button, Field, Input } from '@webbpulse/ui';
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 
 import { explain, hasStatus } from '../api/errors';
+import { REFERENCE_PATH } from './organizations';
 
 /** Props of {@link SignInPage}. */
 export interface SignInPageProps {
@@ -75,6 +77,9 @@ export function SignInPage({ onSignIn }: SignInPageProps) {
       <Button type="submit" loading={busy}>
         Open
       </Button>
+      <p>
+        <Link to={REFERENCE_PATH}>Read the API reference</Link>
+      </p>
     </form>
   );
 }

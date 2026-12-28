@@ -15,7 +15,12 @@ export DYNAMODB_ENDPOINT_URL=http://localhost:8001 AWS_ACCESS_KEY_ID=local AWS_S
 uv run webbpulse-tables create-local --specs waxtrail.db:TABLES --no-identity --prefix waxtrail-local --region us-west-2
 uv run uvicorn waxtrail.main:app --reload    # every route
 PORT=8013 uv run python -m waxtrail.lambda_api  # as deployed
+uv run python -m scripts.api_reference         # after changing a public route or model
 ```
+
+The last command writes `frontend/public/openapi.json`, which the console shows
+at `/reference`. A route or field without a description there stops it, and CI
+fails when the file is out of date.
 
 `webbpulse` resolves from the CodeArtifact `codeartifact` uv index. uv
 authenticates through the `keyrings.codeartifact` keyring backend, so no token

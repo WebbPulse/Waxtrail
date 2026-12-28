@@ -5,6 +5,7 @@
 import { useAllPages, useMutationWithRefetch } from '@webbpulse/api-client/react';
 import { Badge, Button, EmptyState, LoadError, SkeletonRows } from '@webbpulse/ui';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { explain, hasStatus } from '../api/errors';
 import type { ApiKey, MintedKey } from '../api/schemas';
@@ -13,6 +14,7 @@ import { formatInstant, formatNumber, type TimeZoneChoice } from '../viewer/form
 import { useTimeZoneChoice } from '../zone';
 import { CreateKeyDialog, RevokeKeyDialog, RotateKeyDialog, SecretDialog } from './KeyDialogs';
 import { findOwnKey, grantableScopes, keyLabel, keyStatus, sortKeys, type KeyStatus } from './keys';
+import { REFERENCE_PATH } from './organizations';
 import { useNow } from './use-now';
 
 /** Which dialog is open. */
@@ -159,7 +161,8 @@ export function KeysPage() {
         <>
           <p className="wt-keys-note">
             These keys work for every organization in your account. Creating, rotating and revoking
-            a key is recorded in the audit trail of the organization <code>waxtrail</code>.
+            a key is recorded in the audit trail of the organization <code>waxtrail</code>.{' '}
+            <Link to={REFERENCE_PATH}>See what a key can call</Link>
           </p>
           {error ? (
             <LoadError

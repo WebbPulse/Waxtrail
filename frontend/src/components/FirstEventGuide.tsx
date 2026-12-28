@@ -11,7 +11,7 @@ import { ScopeSchema, type MintedKey } from '../api/schemas';
 import { useSession } from '../session';
 import { firstEventSnippets, KEY_COMMAND } from './first-event';
 import { CreateKeyDialog, SecretDialog } from './KeyDialogs';
-import { ACCOUNT_ORGANIZATION, canManageKeys, eventsPath } from './organizations';
+import { ACCOUNT_ORGANIZATION, canManageKeys, eventsPath, REFERENCE_PATH } from './organizations';
 
 /** How often the guide looks for the first event, in milliseconds. */
 const LOOK_AGAIN_MS = 5_000;
@@ -155,6 +155,13 @@ export function FirstEventGuide({ hasAccountTrail }: FirstEventGuideProps) {
               ),
             }))}
           />
+          <p>
+            The{' '}
+            <a href={REFERENCE_PATH} target="_blank" rel="noreferrer">
+              API reference (opens a new tab)
+            </a>{' '}
+            lists every field an event can have.
+          </p>
         </li>
       </ol>
       <p role="status" className="wt-first-event-wait">

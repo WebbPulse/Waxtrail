@@ -42,7 +42,19 @@ router = APIRouter(prefix="/v1", tags=["exports"])
 
 
 class ExportResponse(BaseModel):
-    """An export's state and, once it is complete, where to download it."""
+    """An export's state and, once it is complete, where to download it.
+
+    Attributes:
+        export_id: The export's id.
+        status: How the export stands.
+        created_at: When it was asked for.
+        completed_at: When it finished.
+        events: How many events the file holds.
+        error: Why it failed.
+        download_url: Where to download the file, once the export is complete. Anyone with the link
+            can use it until it expires.
+        download_expires_at: When the link stops working. Read the export again for a new one.
+    """
 
     export_id: str
     status: ExportState
