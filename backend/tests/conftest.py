@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
+from webbpulse.ratelimit import RateLimiter
 
 from waxtrail.db import TABLES
 from waxtrail.domains.events.facets import reset_remembered_facets
@@ -64,6 +66,17 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_remembered_facets()
     aws_verifier.cache_clear()
     oidc_verifier.cache_clear()
+
+
+@pytest.fixture
+def unreachable_rate_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every count in the `rate-limits` table fails."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        """Fail as DynamoDB does when it cannot be reached."""
+        raise EndpointConnectionError(endpoint_url="https://dynamodb.invalid")
+
+    monkeypatch.setattr(RateLimiter, "update", fail)
 
 
 @pytest.fixture

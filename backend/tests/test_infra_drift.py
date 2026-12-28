@@ -12,9 +12,14 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from webbpulse.ratelimit import FAILED_CLOSED_METRIC, FAILED_OPEN_METRIC
 
 from waxtrail.db import MAIN_TABLE
+from waxtrail.domains.events.router import rate_limiter
 from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
+from waxtrail.domains.events.verify_runs_router import verify_run_limiter
+from waxtrail.domains.exports.router import export_limiter
+from waxtrail.domains.workloads.router import token_limiter
 
 INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
 
@@ -232,3 +237,18 @@ def _tfvar(environment: str, name: str) -> str:
 def test_production_checkpoints_outlive_a_year_of_history() -> None:
     """Production anchors stay locked for at least a year, so old history cannot be rewritten."""
     assert int(_tfvar("production", "checkpoint_retention_days")) >= 365
+
+
+def test_every_rate_limiter_has_an_alarm_on_the_metric_it_emits() -> None:
+    """Each limiter's failures alarm under its namespace, open or closed as the code decides."""
+    source = (INFRA / "lambda_api.tf").read_text(encoding="utf-8")
+    start = source.index("rate_limit_failure_metrics = {")
+    block = _balanced(source, source.index("{", start), "{", "}")
+    alarmed = dict(re.findall(r'([\w-]+)\s*=\s*"(\w+)"', block))
+    limiters = [rate_limiter(), export_limiter(), verify_run_limiter(), token_limiter()]
+
+    assert alarmed == {
+        limiter.namespace: FAILED_OPEN_METRIC if limiter.on_error == "open" else FAILED_CLOSED_METRIC
+        for limiter in limiters
+    }
+    assert [name for name, metric in alarmed.items() if metric == FAILED_OPEN_METRIC] == ["ingest"]
