@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from fastapi.testclient import TestClient
 from webbpulse.dynamodb import create_tables
+from webbpulse.identity.glue import create_identity_tables
 
 from waxtrail.db import TABLES
 from waxtrail.domains.events.facets import reset_remembered_facets
@@ -51,6 +52,7 @@ def test_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "EXPORT_BUCKET",
         "EXPORT_FUNCTION_NAME",
         "WORKLOAD_AUDIENCE",
+        "IDENTITY_ISSUER",
     ):
         monkeypatch.delenv(name, raising=False)
     reset_settings_cache()
@@ -79,6 +81,16 @@ def table(dynamodb_resource: DynamoDBServiceResource) -> Table:
     prefix = get_settings().dynamodb_table_prefix
     create_tables(dynamodb_resource.meta.client, TABLES, prefix, wait=False, allow_aws=True)
     return dynamodb_resource.Table(TABLES[0].table_name(prefix))
+
+
+@pytest.fixture
+def identity_tables(dynamodb_resource: DynamoDBServiceResource) -> None:
+    """Create the issuer's tables and the users table in the package's mocked AWS.
+
+    Args:
+        dynamodb_resource: The mocked DynamoDB service resource.
+    """
+    create_identity_tables(dynamodb_resource.meta.client, get_settings().dynamodb_table_prefix)
 
 
 @pytest.fixture
