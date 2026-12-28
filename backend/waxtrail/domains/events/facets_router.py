@@ -20,7 +20,14 @@ router = APIRouter(prefix="/v1", tags=["events"])
 
 
 class FacetsResponse(BaseModel):
-    """The values an organization's events can be filtered by."""
+    """The values an organization's events can be filtered by.
+
+    Attributes:
+        organization_id: The organization.
+        actions: The actions its events have used.
+        target_types: The target types its events have used.
+        truncated: Whether either list was cut short.
+    """
 
     organization_id: str
     actions: list[str]

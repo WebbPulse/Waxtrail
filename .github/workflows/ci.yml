@@ -32,6 +32,7 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'frontend/public/openapi.json'
               - '.github/workflows/ci.yml'
             frontend:
               - 'frontend/**'

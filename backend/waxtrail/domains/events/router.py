@@ -49,7 +49,13 @@ EventStatus = Literal["created", "duplicate", "invalid", "stream_busy"]
 
 
 class ResultError(BaseModel):
-    """One field-level error or warning on one event."""
+    """One field-level error or warning on one event.
+
+    Attributes:
+        loc: The path to the field.
+        code: What is wrong, as a stable code such as `too_large`.
+        msg: What is wrong, as a sentence.
+    """
 
     loc: list[str | int]
     code: str
@@ -57,7 +63,17 @@ class ResultError(BaseModel):
 
 
 class EventResult(BaseModel):
-    """The outcome of one submitted event, by its index in the batch."""
+    """The outcome of one submitted event, by its index in the batch.
+
+    Attributes:
+        index: The event's place in the batch, from 0.
+        status: What happened to the event. Send a `stream_busy` one again.
+        id: The stored event's id.
+        seq: The event's place in its organization's chain, from 1.
+        hash: The event's hash in the chain.
+        errors: Why the event was refused.
+        warnings: What was odd about an event that was stored anyway.
+    """
 
     index: int
     status: EventStatus
@@ -69,7 +85,11 @@ class EventResult(BaseModel):
 
 
 class IngestResponse(BaseModel):
-    """One result per submitted event, in request order."""
+    """One result per submitted event, in request order.
+
+    Attributes:
+        results: One result for each event.
+    """
 
     results: list[EventResult]
 

@@ -46,7 +46,14 @@ router = APIRouter(prefix="/v1", tags=["events"])
 
 
 class EventListResponse(BaseModel):
-    """One page of events, newest first, with how many the listing holds when that was asked for."""
+    """One page of events, newest first, with how many the listing holds when that was asked for.
+
+    Attributes:
+        events: The events.
+        next_cursor: Send this as `cursor` to read the next page. Absent or null on the last page.
+        total: How many events match, when `include_total` was set.
+        total_is_lower_bound: Whether there may be more matching events than `total`.
+    """
 
     events: list[dict[str, JsonValue]]
     next_cursor: str | None = None

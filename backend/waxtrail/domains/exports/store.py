@@ -33,7 +33,18 @@ type ExportError = Literal["too_large", "unreadable_event", "tenant_shredded", "
 
 
 class ExportRequest(BaseModel):
-    """What to export: the filters `GET /v1/events` takes, and a file format."""
+    """What to export: the filters `GET /v1/events` takes, and a file format.
+
+    Attributes:
+        format: The file format.
+        organization_id: The organization whose events are exported.
+        actor: Only events by this actor id.
+        action: Only events of this action.
+        target_type: Only events on targets of this type.
+        target_id: Only events on this target id. Needs `target_type`.
+        occurred_from: Only events that occurred at or after this time.
+        occurred_before: Only events that occurred before this time.
+    """
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
 

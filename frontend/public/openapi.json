@@ -1,0 +1,4244 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Waxtrail API",
+    "version": "v1"
+  },
+  "servers": [
+    {
+      "url": "https://api.waxtrail.dev"
+    }
+  ],
+  "paths": {
+    "/v1/events": {
+      "post": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "Record events",
+        "description": "Records 1 to 100 events. Each event gets its own result, so one bad event does not stop the others. Check every result: the answer is 200 as long as one event was valid. Send an event marked `stream_busy` again with the same `idempotency_key`.\n\nThe body may be up to 1 MiB and each event up to 32 KiB.",
+        "security": [
+          {
+            "bearer": [
+              "events:write"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "One result for each event, in the order you sent them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:write`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 1 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Every event was invalid, in which case the body holds their results, or the body is not a list of 1 to 100 events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/IngestResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You sent more than 600 requests in a minute. Wait for the seconds in `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "events"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "events": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": {
+                      "additionalProperties": false,
+                      "required": [
+                        "organization_id",
+                        "action",
+                        "occurred_at",
+                        "actor"
+                      ],
+                      "type": "object",
+                      "properties": {
+                        "idempotency_key": {
+                          "anyOf": [
+                            {
+                              "maxLength": 128,
+                              "minLength": 1,
+                              "pattern": "^[A-Za-z0-9_.:-]+$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Makes a retry safe. For 7 days, the same key in the same organization answers with the event already stored."
+                        },
+                        "organization_id": {
+                          "maxLength": 128,
+                          "minLength": 1,
+                          "pattern": "^([^#]*[^#.][^#]*|\\.{3,})$",
+                          "type": "string",
+                          "description": "Which of your customers or workspaces the event belongs to. Each one has its own hash chain."
+                        },
+                        "action": {
+                          "maxLength": 128,
+                          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$",
+                          "type": "string",
+                          "description": "What happened, as 2 to 4 lowercase words joined by dots, such as `document.delete`."
+                        },
+                        "occurred_at": {
+                          "format": "date-time",
+                          "type": "string",
+                          "description": "When it happened, with a time zone. It may be up to 7 days in the past or 5 minutes in the future."
+                        },
+                        "actor": {
+                          "additionalProperties": false,
+                          "required": [
+                            "id"
+                          ],
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "maxLength": 256,
+                              "minLength": 1,
+                              "type": "string",
+                              "description": "Your id for the actor."
+                            },
+                            "kind": {
+                              "default": "user",
+                              "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                              "type": "string",
+                              "description": "What kind of actor it is. An event with a kind Waxtrail doesn't know is stored with a warning."
+                            },
+                            "name": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 256,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "A readable name to show for the actor."
+                            },
+                            "source": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 64,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Where the actor acted from, such as `web` or `cli`."
+                            },
+                            "ip": {
+                              "anyOf": [
+                                {
+                                  "format": "ipvanyaddress",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The IP address the actor used, IPv4 or IPv6."
+                            },
+                            "amr": {
+                              "default": [],
+                              "items": {
+                                "maxLength": 32,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              "maxItems": 16,
+                              "type": "array",
+                              "description": "How the actor signed in, as authentication method references such as `mfa`."
+                            },
+                            "credential": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "id",
+                                    "kind"
+                                  ],
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "description": "The credential's id, never its secret."
+                                    },
+                                    "kind": {
+                                      "enum": [
+                                        "api_key",
+                                        "workload_identity",
+                                        "oauth_client",
+                                        "integration"
+                                      ],
+                                      "type": "string",
+                                      "description": "What kind of credential it is."
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The credential the actor used."
+                            },
+                            "on_behalf_of": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "required": [
+                                    "id"
+                                  ],
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "maxLength": 256,
+                                      "minLength": 1,
+                                      "type": "string",
+                                      "description": "Your id for the principal."
+                                    },
+                                    "kind": {
+                                      "default": "user",
+                                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                                      "type": "string",
+                                      "description": "What kind of principal it is."
+                                    },
+                                    "name": {
+                                      "anyOf": [
+                                        {
+                                          "maxLength": 256,
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "A readable name to show for it."
+                                    }
+                                  }
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Who the actor was acting for."
+                            },
+                            "parent_id": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "The id of the actor that started this one, such as the agent behind a subagent."
+                            }
+                          },
+                          "description": "Who did it."
+                        },
+                        "target": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "required": [
+                                "type",
+                                "id"
+                              ],
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "maxLength": 128,
+                                  "minLength": 1,
+                                  "pattern": "^[^#]+$",
+                                  "type": "string",
+                                  "description": "What kind of thing it is, such as `document`."
+                                },
+                                "id": {
+                                  "maxLength": 256,
+                                  "minLength": 1,
+                                  "type": "string",
+                                  "description": "Your id for it."
+                                },
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 256,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "A readable name to show for it."
+                                },
+                                "version": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Which version of it the action touched."
+                                }
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "What it was done to."
+                        },
+                        "context": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "type": "object",
+                              "properties": {
+                                "request_id": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "The id of the request the action was part of."
+                                },
+                                "correlation_id": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "An id shared by every event of one larger operation."
+                                },
+                                "cause": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 128,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "The id of what led to the action."
+                                },
+                                "environment": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 64,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "The environment it happened in, such as `production`."
+                                }
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Details of the request, up to 2 KiB. You can add keys of your own."
+                        },
+                        "payload": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Any other details of the event. Values that look like secrets are removed."
+                        },
+                        "before": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The target before the change. Values that look like secrets are removed."
+                        },
+                        "after": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The target after the change. Values that look like secrets are removed."
+                        },
+                        "outcome": {
+                          "default": "succeeded",
+                          "enum": [
+                            "succeeded",
+                            "denied",
+                            "failed"
+                          ],
+                          "type": "string",
+                          "description": "Whether the action succeeded, was denied or failed."
+                        },
+                        "dry_run": {
+                          "default": false,
+                          "type": "boolean",
+                          "description": "Whether it was only a rehearsal that changed nothing."
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Why it was done, up to 1 KiB."
+                        }
+                      }
+                    },
+                    "description": "The events, 1 to 100 of them."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "List events",
+        "description": "Lists one organization's events, newest first. Filters narrow the list and can be combined.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": true,
+            "description": "The organization, by the id you record its events with.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^#]+$"
+            }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "required": false,
+            "description": "Only events by this actor id.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": false,
+            "description": "Only events of this action.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "target_type",
+            "in": "query",
+            "required": false,
+            "description": "Only events on targets of this type.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^[^#]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "target_id",
+            "in": "query",
+            "required": false,
+            "description": "Only events on this target id. Needs `target_type`.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Only events that occurred at or after this time.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Only events that occurred before this time.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The `next_cursor` of the page before.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most items on a page.",
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50
+            }
+          },
+          {
+            "name": "include_total",
+            "in": "query",
+            "required": false,
+            "description": "Also count the matching events. This makes the request slower.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor belongs to a different listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A listed event failed its integrity check. Verify the organization's chain to find out more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A filter is not valid, `target_id` was sent without `target_type`, or `from` is not before `to`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events/{seq}": {
+      "get": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "Read an event",
+        "description": "Reads one event by its place in its organization's chain.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "seq",
+            "in": "path",
+            "required": true,
+            "description": "The event's place in its organization's chain, from 1.",
+            "schema": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": true,
+            "description": "The organization, by the id you record its events with.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^#]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredEvent"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organization has no event at that place.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The event failed its integrity check. Verify the organization's chain to find out more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/facets": {
+      "get": {
+        "tags": [
+          "Events"
+        ],
+        "summary": "List actions and target types",
+        "description": "Lists the actions and target types an organization's events have used, in alphabetical order. Each list holds at most 500 values.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": true,
+            "description": "The organization, by the id you record its events with.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^#]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Both lists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FacetsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/verify": {
+      "get": {
+        "tags": [
+          "Verification"
+        ],
+        "summary": "Verify a chain",
+        "description": "Recomputes the hashes of one organization's events and compares them with what is stored. A long chain is checked a page at a time: while `next_from_seq` is present, call again with it as `from_seq`.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": true,
+            "description": "The organization, by the id you record its events with.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^#]+$"
+            }
+          },
+          {
+            "name": "from_seq",
+            "in": "query",
+            "required": false,
+            "description": "The first sequence to check.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "to_seq",
+            "in": "query",
+            "required": false,
+            "description": "The last sequence to check. Leave it out to check to the end.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was checked, and the first broken link if there is one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The range is not valid, or `to_seq` is below `from_seq`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/verify-runs": {
+      "post": {
+        "tags": [
+          "Verification"
+        ],
+        "summary": "Run a recorded check",
+        "description": "Verifies an organization's whole chain and keeps the result. Each call checks one page. While `status` is `unfinished`, call again with its `run_id`. Only the key that started a run can continue it.\n\nA finished run is recorded as an event in your own `waxtrail` organization.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "How the run stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyRunResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The organization has no events, or there is no such run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another request is continuing the run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You started more than 60 runs in an hour. Wait for the seconds in `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The result could not be recorded yet. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRunRequest"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Verification"
+        ],
+        "summary": "List recorded checks",
+        "description": "Lists an organization's recorded checks, newest first.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "query",
+            "required": true,
+            "description": "The organization, by the id you record its events with.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^#]+$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The `next_cursor` of the page before.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most items on a page.",
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of runs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyRunPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/streams/{organization_id}/proof": {
+      "get": {
+        "tags": [
+          "Verification"
+        ],
+        "summary": "Get a daily proof",
+        "description": "Proves that an organization's chain was part of a day's signed root. Keep the answer to show later that events up to `leaf.seq` have not changed since that day.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "organization_id",
+            "in": "path",
+            "required": true,
+            "description": "The organization, by the id you record its events with.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[^#]+$"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "description": "The UTC day, as `YYYY-MM-DD`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The proof, the signed root and its signature.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no signed root for that day, the organization is not part of it, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Proofs are not available right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "tags": [
+          "Your key"
+        ],
+        "summary": "Describe your key",
+        "description": "Says what the calling key may do. Any valid key may ask, and a key that can read events also gets the organizations it can read.",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The `next_cursor` of the page before.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most items on a page.",
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key's details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor belongs to a different listing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/exports": {
+      "post": {
+        "tags": [
+          "Exports"
+        ],
+        "summary": "Start an export",
+        "description": "Writes one organization's events to a CSV or JSON Lines file, newest first. It takes the same filters as listing events. The export runs in the background: read it until `status` is no longer `pending`.\n\nValues are written exactly as they were recorded. A spreadsheet can run a value that starts with `=`, `+`, `-` or `@` as a formula, so treat a CSV you open in one as untrusted.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "202": {
+            "description": "The export has started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You started more than 20 exports in an hour. Wait for the seconds in `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The export could not be started. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/exports/{export_id}": {
+      "get": {
+        "tags": [
+          "Exports"
+        ],
+        "summary": "Read an export",
+        "description": "Says how an export stands. Once it is complete, each read gives a new download link that works for 15 minutes.",
+        "security": [
+          {
+            "bearer": [
+              "events:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "export_id",
+            "in": "path",
+            "required": true,
+            "description": "The export's id.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The export.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `events:read`, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such export.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Exports are not available right now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/api-keys": {
+      "post": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "Create an API key",
+        "description": "Creates a key. The answer is the only time the key itself is shown, so store it somewhere safe.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "The new key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyCreatedResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage` or a scope it tried to grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A scope is unknown, the expiry is in the past, or another field is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyCreateRequest"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "List API keys",
+        "description": "Lists your account's keys, oldest first. The keys themselves are never shown again.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "The most items on a page.",
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The `next_cursor` of the page before.",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4096
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/api-keys/{key_id}/rotate": {
+      "post": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "Rotate an API key",
+        "description": "Replaces a key with a new one that has the same name and scopes. The old key stops working at once, or after `grace_seconds` so you have time to switch.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "description": "The key's id, which is not the key itself.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The replacement key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyCreatedResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage` or a scope the rotated key has.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such key, or it no longer works.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key has already been rotated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`grace_seconds` is over 7 days, or another field is not valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiKeyRotateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/api-keys/{key_id}": {
+      "delete": {
+        "tags": [
+          "API keys"
+        ],
+        "summary": "Revoke an API key",
+        "description": "Stops a key from working. This also revokes every key it created and removes every workload identity those keys registered.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "description": "The key's id, which is not the key itself.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The key no longer works."
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workload-identities": {
+      "get": {
+        "tags": [
+          "Workload identities"
+        ],
+        "summary": "List workload identities",
+        "description": "Lists the workloads your account trusts, oldest first.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The identities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentitiesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Workload identities"
+        ],
+        "summary": "Trust a workload",
+        "description": "Lets an AWS IAM role or an OIDC subject, such as a GitHub Actions workflow, get short-lived tokens instead of storing an API key. Send exactly one of `aws` and `oidc`. An account can have up to 100 identities.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "The new identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage` or a scope it tried to grant, or the account's data was permanently erased.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Your account already has 100 identities.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/workload-identities/{identity_id}": {
+      "delete": {
+        "tags": [
+          "Workload identities"
+        ],
+        "summary": "Stop trusting a workload",
+        "description": "Removes an identity. Every token it holds stops working.",
+        "security": [
+          {
+            "bearer": [
+              "org:manage"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "identity_id",
+            "in": "path",
+            "required": true,
+            "description": "The identity's id.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The identity is gone."
+          },
+          "401": {
+            "description": "The key is missing, unknown, revoked or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key lacks `org:manage`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The change could not be recorded in your audit trail, so it was not made. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/token": {
+      "post": {
+        "tags": [
+          "Workload identities"
+        ],
+        "summary": "Get a token for a workload",
+        "description": "Exchanges proof of a workload's identity for a token that works for 15 minutes. It needs no API key. Send exactly one of `aws_sigv4` and `oidc_jwt`.",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The proof is not valid, or no identity trusts it. The answer does not say which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request is not valid. `details` names each field that is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This address made more than 60 requests in a minute. Wait for the seconds in `Retry-After`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The proof could not be checked. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiKeyCreateRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scopes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "default": "",
+            "description": "A label to recognise the key by in a list."
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "description": "What the key may do: any of `events:read`, `events:write` and `org:manage`. Your key must hold them too."
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the key stops working. Leave it out for a key that never expires."
+          },
+          "key_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Leave this out. Only the standard format works with this API."
+          }
+        }
+      },
+      "ApiKeyCreatedResponse": {
+        "type": "object",
+        "required": [
+          "key_id",
+          "name",
+          "prefix",
+          "key_format",
+          "scopes",
+          "owner_id",
+          "kind",
+          "created_at",
+          "expires_at",
+          "last_used_at",
+          "revoked_at",
+          "secret"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "The key's id. Use it to rotate or revoke the key."
+          },
+          "name": {
+            "type": "string",
+            "description": "The key's label."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "The start of the key, to tell two keys apart."
+          },
+          "key_format": {
+            "$ref": "#/components/schemas/KeyFormat",
+            "description": "The key's format."
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "What the key may do."
+          },
+          "owner_id": {
+            "type": "string",
+            "description": "Who in your account the key belongs to."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of key. Always `service`."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When it was created."
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it stops working. Null when it never expires."
+          },
+          "last_used_at": {
+            "type": "string",
+            "description": "When it was last used. Empty when it never was."
+          },
+          "revoked_at": {
+            "type": "string",
+            "description": "When it was revoked. Empty while it works."
+          },
+          "secret": {
+            "type": "string",
+            "description": "The key itself. It is never shown again."
+          }
+        }
+      },
+      "ApiKeyPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyView"
+            },
+            "type": "array",
+            "description": "The keys."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this as `cursor` to read the next page. Null on the last page."
+          }
+        }
+      },
+      "ApiKeyRotateRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "properties": {
+          "grace_seconds": {
+            "type": "integer",
+            "minimum": 0.0,
+            "default": 0,
+            "description": "How many seconds the old key keeps working, up to 7 days. 0 stops it at once."
+          }
+        }
+      },
+      "ApiKeyView": {
+        "type": "object",
+        "required": [
+          "key_id",
+          "name",
+          "prefix",
+          "key_format",
+          "scopes",
+          "owner_id",
+          "kind",
+          "created_at",
+          "expires_at",
+          "last_used_at",
+          "revoked_at"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "The key's id. Use it to rotate or revoke the key."
+          },
+          "name": {
+            "type": "string",
+            "description": "The key's label."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "The start of the key, to tell two keys apart."
+          },
+          "key_format": {
+            "$ref": "#/components/schemas/KeyFormat",
+            "description": "The key's format."
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "What the key may do."
+          },
+          "owner_id": {
+            "type": "string",
+            "description": "Who in your account the key belongs to."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The kind of key. Always `service`."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When it was created."
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it stops working. Null when it never expires."
+          },
+          "last_used_at": {
+            "type": "string",
+            "description": "When it was last used. Empty when it never was."
+          },
+          "revoked_at": {
+            "type": "string",
+            "description": "When it was revoked. Empty while it works."
+          }
+        }
+      },
+      "AwsProofBody": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "headers"
+        ],
+        "properties": {
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 10,
+            "minProperties": 1,
+            "description": "The headers of a signed STS `GetCallerIdentity` request. Sign an `x-webbpulse-audience` header into it with the value `https://api.waxtrail.dev`."
+          }
+        }
+      },
+      "AwsTrustBody": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role_arn"
+        ],
+        "properties": {
+          "role_arn": {
+            "type": "string",
+            "maxLength": 700,
+            "pattern": "^arn:aws:iam::[0-9]{12}:role/([!-~]+/)?[A-Za-z0-9_+=,.@-]{1,64}$",
+            "description": "The role's ARN."
+          }
+        }
+      },
+      "BrokenLinkOut": {
+        "type": "object",
+        "required": [
+          "seq",
+          "reason"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "description": "The sequence of the first event that is not intact."
+          },
+          "reason": {
+            "type": "string",
+            "description": "What is wrong there."
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The event's id, when it could be read."
+          },
+          "expected_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hash that should be there."
+          },
+          "actual_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hash that is there."
+          }
+        }
+      },
+      "CheckpointOut": {
+        "type": "object",
+        "required": [
+          "seq",
+          "hash",
+          "anchored_at",
+          "matches"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "description": "The sequence the checkpoint recorded."
+          },
+          "hash": {
+            "type": "string",
+            "description": "The hash it recorded."
+          },
+          "anchored_at": {
+            "type": "string",
+            "description": "When it was recorded."
+          },
+          "matches": {
+            "type": "boolean",
+            "description": "Whether the chain still has that hash there."
+          }
+        }
+      },
+      "CreateIdentityRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "scopes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "description": "A label to recognise the workload by."
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadScope"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 1,
+            "description": "What its tokens may do. Your key must hold these scopes too."
+          },
+          "aws": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AwsTrustBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The IAM role to trust."
+          },
+          "oidc": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OidcTrustBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The OIDC subject to trust."
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "message",
+          "request_id",
+          "error_code"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "default": false,
+            "description": "Always `false` on an error response."
+          },
+          "status": {
+            "type": "integer",
+            "description": "The HTTP status."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong, as a sentence."
+          },
+          "request_id": {
+            "type": "string",
+            "description": "The request's id, also sent in the `X-Request-ID` header. Quote it when you ask for help."
+          },
+          "error_code": {
+            "type": "string",
+            "description": "What went wrong, as a stable code such as `NOT_FOUND`."
+          },
+          "details": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ValidationErrorDetail"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is wrong with each field. Only on a 422."
+          }
+        }
+      },
+      "EventListResponse": {
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/StoredEvent"
+            },
+            "type": "array",
+            "description": "The events."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this as `cursor` to read the next page. Absent or null on the last page."
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many events match, when `include_total` was set."
+          },
+          "total_is_lower_bound": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether there may be more matching events than `total`."
+          }
+        }
+      },
+      "EventResult": {
+        "type": "object",
+        "required": [
+          "index",
+          "status"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "The event's place in the batch, from 0."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "created",
+              "duplicate",
+              "invalid",
+              "stream_busy"
+            ],
+            "description": "What happened to the event. Send a `stream_busy` one again."
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stored event's id."
+          },
+          "seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The event's place in its organization's chain, from 1."
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The event's hash in the chain."
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ResultError"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the event was refused."
+          },
+          "warnings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ResultError"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was odd about an event that was stored anyway."
+          }
+        }
+      },
+      "ExportError": {
+        "type": "string",
+        "enum": [
+          "too_large",
+          "unreadable_event",
+          "tenant_shredded",
+          "internal"
+        ]
+      },
+      "ExportFormat": {
+        "type": "string",
+        "enum": [
+          "csv",
+          "jsonl"
+        ]
+      },
+      "ExportRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "format",
+          "organization_id"
+        ],
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat",
+            "description": "The file format."
+          },
+          "organization_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^#]+$",
+            "description": "The organization whose events are exported."
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only events by this actor id."
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only events of this action."
+          },
+          "target_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[^#]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only events on targets of this type."
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only events on this target id. Needs `target_type`."
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only events that occurred at or after this time."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only events that occurred before this time."
+          }
+        }
+      },
+      "ExportResponse": {
+        "type": "object",
+        "required": [
+          "export_id",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "export_id": {
+            "type": "string",
+            "description": "The export's id."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ExportState",
+            "description": "How the export stands."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was asked for."
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it finished."
+          },
+          "events": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many events the file holds."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExportError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it failed."
+          },
+          "download_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where to download the file, once the export is complete. Anyone with the link can use it until it expires."
+          },
+          "download_expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the link stops working. Read the export again for a new one."
+          }
+        }
+      },
+      "ExportState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "complete",
+          "failed"
+        ]
+      },
+      "FacetsResponse": {
+        "type": "object",
+        "required": [
+          "organization_id",
+          "actions",
+          "target_types",
+          "truncated"
+        ],
+        "properties": {
+          "organization_id": {
+            "type": "string",
+            "description": "The organization."
+          },
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "The actions its events have used."
+          },
+          "target_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "The target types its events have used."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether either list was cut short."
+          }
+        }
+      },
+      "HeadOut": {
+        "type": "object",
+        "required": [
+          "seq",
+          "hash"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "description": "The last event's sequence."
+          },
+          "hash": {
+            "type": "string",
+            "description": "The last event's hash."
+          }
+        }
+      },
+      "IdentitiesResponse": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IdentityResponse"
+            },
+            "type": "array",
+            "description": "The identities."
+          }
+        }
+      },
+      "IdentityResponse": {
+        "type": "object",
+        "required": [
+          "identity_id",
+          "name",
+          "scopes",
+          "created_at",
+          "created_by"
+        ],
+        "properties": {
+          "identity_id": {
+            "type": "string",
+            "description": "The identity's id, which the workload sends to get a token."
+          },
+          "name": {
+            "type": "string",
+            "description": "The identity's label."
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "What its tokens may do."
+          },
+          "aws": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AwsTrustBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The IAM role it trusts."
+          },
+          "oidc": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OidcTrustBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The OIDC subject it trusts."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When it was created."
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The id of the API key that created it."
+          }
+        }
+      },
+      "InclusionProof": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "date",
+          "tree_size",
+          "leaf_index",
+          "leaf",
+          "leaf_hash",
+          "path",
+          "root_hash"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "The UTC day of the root."
+          },
+          "tree_size": {
+            "type": "integer",
+            "description": "The number of leaves in that day's tree."
+          },
+          "leaf_index": {
+            "type": "integer",
+            "description": "The stream's position in the tree."
+          },
+          "leaf": {
+            "$ref": "#/components/schemas/ManifestLeaf",
+            "description": "The stream's leaf."
+          },
+          "leaf_hash": {
+            "type": "string",
+            "description": "The leaf's hash, hex."
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "The sibling hashes from the leaf up, hex."
+          },
+          "root_hash": {
+            "type": "string",
+            "description": "The root the path leads to, hex."
+          }
+        }
+      },
+      "IngestResponse": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/EventResult"
+            },
+            "type": "array",
+            "description": "One result for each event."
+          }
+        }
+      },
+      "JsonValue": {},
+      "KeyFormat": {
+        "type": "string",
+        "enum": [
+          "prefixed",
+          "hex32"
+        ]
+      },
+      "ManifestLeaf": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "leaf_hash"
+        ],
+        "properties": {
+          "leaf_hash": {
+            "type": "string",
+            "description": "The leaf hash, hex."
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your account's id."
+          },
+          "organization_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organization."
+          },
+          "seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last sequence the day's root covers."
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hash of the event at that sequence."
+          },
+          "shredded": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the account's data was permanently erased."
+          }
+        }
+      },
+      "MeResponse": {
+        "type": "object",
+        "required": [
+          "key_id",
+          "name",
+          "scopes",
+          "organizations"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "The key's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The key's label."
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "What the key may do."
+          },
+          "organizations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "The organizations it can read. Empty without `events:read`."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this as `cursor` to read more organizations. Null on the last page."
+          }
+        }
+      },
+      "OidcTrustBody": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "issuer",
+          "audience",
+          "subject"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "description": "The issuer's URL, exactly as its tokens state it."
+          },
+          "audience": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "description": "The audience its tokens must be for."
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "description": "The subject its tokens must have."
+          },
+          "claims": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "propertyNames": {
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "object",
+            "maxProperties": 10,
+            "description": "Other claims its tokens must have. GitHub Actions needs `repository_id` or `repository_owner_id`."
+          }
+        }
+      },
+      "ProofResponse": {
+        "type": "object",
+        "required": [
+          "organization_id",
+          "proof",
+          "statement",
+          "signature"
+        ],
+        "properties": {
+          "organization_id": {
+            "type": "string",
+            "description": "The organization."
+          },
+          "proof": {
+            "$ref": "#/components/schemas/InclusionProof",
+            "description": "The path from the organization's chain to the day's root."
+          },
+          "statement": {
+            "$ref": "#/components/schemas/RootStatement",
+            "description": "The day's root, as it was signed."
+          },
+          "signature": {
+            "$ref": "#/components/schemas/RootSignature",
+            "description": "The signature over the statement."
+          }
+        }
+      },
+      "ResultError": {
+        "type": "object",
+        "required": [
+          "loc",
+          "code",
+          "msg"
+        ],
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "description": "The path to the field."
+          },
+          "code": {
+            "type": "string",
+            "description": "What is wrong, as a stable code such as `too_large`."
+          },
+          "msg": {
+            "type": "string",
+            "description": "What is wrong, as a sentence."
+          }
+        }
+      },
+      "RootSignature": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key_id",
+          "value"
+        ],
+        "properties": {
+          "algorithm": {
+            "type": "string",
+            "const": "ECDSA_SHA_256",
+            "default": "ECDSA_SHA_256",
+            "description": "The signing algorithm."
+          },
+          "key_id": {
+            "type": "string",
+            "description": "The id of the signing key."
+          },
+          "value": {
+            "type": "string",
+            "description": "The DER-encoded signature, base64."
+          }
+        }
+      },
+      "RootStatement": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "date",
+          "tree_size",
+          "root_hash",
+          "manifest_key",
+          "manifest_sha256",
+          "previous_root_hash",
+          "computed_at"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "description": "The shape's version."
+          },
+          "date": {
+            "type": "string",
+            "description": "The UTC day the root closes, `YYYY-MM-DD`."
+          },
+          "tree_size": {
+            "type": "integer",
+            "description": "The number of leaves."
+          },
+          "root_hash": {
+            "type": "string",
+            "description": "The root, hex."
+          },
+          "manifest_key": {
+            "type": "string",
+            "description": "The name of the day's manifest."
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "description": "The SHA-256 of the day's manifest, hex."
+          },
+          "previous_root_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The root of the day before, hex. Null when there was none."
+          },
+          "computed_at": {
+            "type": "string",
+            "description": "When the root was computed."
+          }
+        }
+      },
+      "RunStatus": {
+        "type": "string",
+        "enum": [
+          "unfinished",
+          "passed",
+          "failed"
+        ]
+      },
+      "StoredEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "seq",
+          "received_at",
+          "tenant_id",
+          "schema_version",
+          "prev_hash",
+          "hash",
+          "organization_id",
+          "action",
+          "occurred_at",
+          "actor",
+          "context",
+          "outcome",
+          "dry_run"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The event's id, given by Waxtrail."
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The event's place in its organization's chain, from 1."
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When Waxtrail received it."
+          },
+          "tenant_id": {
+            "type": "string",
+            "description": "Your account's id."
+          },
+          "schema_version": {
+            "type": "integer",
+            "description": "The version of the event's format."
+          },
+          "prev_hash": {
+            "type": "string",
+            "description": "The hash of the event before it."
+          },
+          "hash": {
+            "type": "string",
+            "description": "The event's own hash, which covers `prev_hash`."
+          },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Makes a retry safe. For 7 days, the same key in the same organization answers with the event already stored."
+          },
+          "organization_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^([^#]*[^#.][^#]*|\\.{3,})$",
+            "type": "string",
+            "description": "Which of your customers or workspaces the event belongs to. Each one has its own hash chain."
+          },
+          "action": {
+            "maxLength": 128,
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$",
+            "type": "string",
+            "description": "What happened, as 2 to 4 lowercase words joined by dots, such as `document.delete`."
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string",
+            "description": "When it happened, with a time zone. It may be up to 7 days in the past or 5 minutes in the future."
+          },
+          "actor": {
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ],
+            "type": "object",
+            "properties": {
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string",
+                "description": "Your id for the actor."
+              },
+              "kind": {
+                "default": "user",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                "type": "string",
+                "description": "What kind of actor it is. An event with a kind Waxtrail doesn't know is stored with a warning."
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "maxLength": 256,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A readable name to show for the actor."
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Where the actor acted from, such as `web` or `cli`."
+              },
+              "ip": {
+                "anyOf": [
+                  {
+                    "format": "ipvanyaddress",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The IP address the actor used, IPv4 or IPv6."
+              },
+              "amr": {
+                "default": [],
+                "items": {
+                  "maxLength": 32,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 16,
+                "type": "array",
+                "description": "How the actor signed in, as authentication method references such as `mfa`."
+              },
+              "credential": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "kind"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string",
+                        "description": "The credential's id, never its secret."
+                      },
+                      "kind": {
+                        "enum": [
+                          "api_key",
+                          "workload_identity",
+                          "oauth_client",
+                          "integration"
+                        ],
+                        "type": "string",
+                        "description": "What kind of credential it is."
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The credential the actor used."
+              },
+              "on_behalf_of": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "required": [
+                      "id"
+                    ],
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string",
+                        "description": "Your id for the principal."
+                      },
+                      "kind": {
+                        "default": "user",
+                        "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                        "type": "string",
+                        "description": "What kind of principal it is."
+                      },
+                      "name": {
+                        "anyOf": [
+                          {
+                            "maxLength": 256,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "A readable name to show for it."
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Who the actor was acting for."
+              },
+              "parent_id": {
+                "anyOf": [
+                  {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The id of the actor that started this one, such as the agent behind a subagent."
+              }
+            },
+            "description": "Who did it."
+          },
+          "target": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "id"
+                ],
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[^#]+$",
+                    "type": "string",
+                    "description": "What kind of thing it is, such as `document`."
+                  },
+                  "id": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "type": "string",
+                    "description": "Your id for it."
+                  },
+                  "label": {
+                    "anyOf": [
+                      {
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "A readable name to show for it."
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Which version of it the action touched."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it was done to."
+          },
+          "context": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The id of the request the action was part of."
+                  },
+                  "correlation_id": {
+                    "anyOf": [
+                      {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "An id shared by every event of one larger operation."
+                  },
+                  "cause": {
+                    "anyOf": [
+                      {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The id of what led to the action."
+                  },
+                  "environment": {
+                    "anyOf": [
+                      {
+                        "maxLength": 64,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The environment it happened in, such as `production`."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Details of the request, up to 2 KiB. You can add keys of your own."
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Any other details of the event. Values that look like secrets are removed."
+          },
+          "before": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The target before the change. Values that look like secrets are removed."
+          },
+          "after": {
+            "anyOf": [
+              {
+                "additionalProperties": {},
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The target after the change. Values that look like secrets are removed."
+          },
+          "outcome": {
+            "default": "succeeded",
+            "enum": [
+              "succeeded",
+              "denied",
+              "failed"
+            ],
+            "type": "string",
+            "description": "Whether the action succeeded, was denied or failed."
+          },
+          "dry_run": {
+            "default": false,
+            "type": "boolean",
+            "description": "Whether it was only a rehearsal that changed nothing."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it was done, up to 1 KiB."
+          }
+        }
+      },
+      "TokenRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "identity_id"
+        ],
+        "properties": {
+          "identity_id": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "The identity to get a token for."
+          },
+          "aws_sigv4": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AwsProofBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proof for an identity that trusts an IAM role."
+          },
+          "oidc_jwt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proof for an identity that trusts an OIDC subject: the issuer's token."
+          }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in",
+          "scopes"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "description": "The token. Send it as a bearer token, like an API key."
+          },
+          "token_type": {
+            "type": "string",
+            "const": "Bearer",
+            "default": "Bearer",
+            "description": "Always `Bearer`."
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "How many seconds the token works for."
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "What the token may do."
+          }
+        }
+      },
+      "ValidationErrorDetail": {
+        "type": "object",
+        "required": [
+          "field",
+          "message",
+          "type"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "description": "The path to the field, or `_root` for the body itself."
+          },
+          "message": {
+            "type": "string",
+            "description": "What is wrong, as a sentence."
+          },
+          "type": {
+            "type": "string",
+            "description": "What is wrong, as a stable code such as `missing`."
+          }
+        }
+      },
+      "VerifyResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "organization_id",
+          "head",
+          "from_seq",
+          "to_seq",
+          "checked"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Whether every event checked was intact."
+          },
+          "organization_id": {
+            "type": "string",
+            "description": "The organization."
+          },
+          "head": {
+            "$ref": "#/components/schemas/HeadOut",
+            "description": "Where the chain ended when the check began."
+          },
+          "from_seq": {
+            "type": "integer",
+            "description": "The first sequence checked."
+          },
+          "to_seq": {
+            "type": "integer",
+            "description": "The last sequence checked."
+          },
+          "checked": {
+            "type": "integer",
+            "description": "How many events were checked."
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckpointOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stored checkpoint the chain was compared against, if there was one."
+          },
+          "broken_link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokenLinkOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the chain is broken, when `ok` is false."
+          },
+          "next_from_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this as `from_seq` to check the next page. Absent when the check is done."
+          }
+        }
+      },
+      "VerifyRunPage": {
+        "type": "object",
+        "required": [
+          "runs"
+        ],
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/VerifyRunResponse"
+            },
+            "type": "array",
+            "description": "The runs."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this as `cursor` to read the next page. Null on the last page."
+          }
+        }
+      },
+      "VerifyRunRequest": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "organization_id"
+        ],
+        "properties": {
+          "organization_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^#]+$",
+            "description": "The organization to check."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run to continue. Leave it out to start one."
+          }
+        }
+      },
+      "VerifyRunResponse": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "organization_id",
+          "status",
+          "started_at",
+          "updated_at",
+          "key_id",
+          "to_seq",
+          "checked",
+          "head_seq"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run's id. Send it to continue the run."
+          },
+          "organization_id": {
+            "type": "string",
+            "description": "The organization."
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus",
+            "description": "How the run stands."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the run started."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When its last page was checked."
+          },
+          "key_id": {
+            "type": "string",
+            "description": "The id of the API key or workload identity that started it."
+          },
+          "to_seq": {
+            "type": "integer",
+            "description": "The last sequence checked so far."
+          },
+          "checked": {
+            "type": "integer",
+            "description": "How many events were checked so far."
+          },
+          "head_seq": {
+            "type": "integer",
+            "description": "Where the chain ended when the last page was checked."
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckpointOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest stored checkpoint the chain was compared against, if there was one."
+          },
+          "broken_link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrokenLinkOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the chain is broken, when the run failed."
+          }
+        }
+      },
+      "WorkloadScope": {
+        "type": "string",
+        "enum": [
+          "events:read",
+          "events:write"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An API key or a workload's token, sent as `Authorization: Bearer <key>`."
+      }
+    }
+  }
+}

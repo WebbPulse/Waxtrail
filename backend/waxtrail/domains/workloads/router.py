@@ -97,7 +97,11 @@ router = APIRouter(prefix="/v1", tags=["workload-identities"])
 
 
 class AwsTrustBody(BaseModel):
-    """Trust one IAM role."""
+    """Trust one IAM role.
+
+    Attributes:
+        role_arn: The role's ARN.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -105,7 +109,15 @@ class AwsTrustBody(BaseModel):
 
 
 class OidcTrustBody(BaseModel):
-    """Trust an OIDC issuer's tokens for a subject, where `*` matches anything, `/` and `:` included."""
+    """Trust an OIDC issuer's tokens for a subject, where `*` matches anything, `/` and `:` included.
+
+    Attributes:
+        issuer: The issuer's URL, exactly as its tokens state it.
+        audience: The audience its tokens must be for.
+        subject: The subject its tokens must have.
+        claims: Other claims its tokens must have. GitHub Actions needs `repository_id` or
+            `repository_owner_id`.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -144,7 +156,14 @@ class OidcTrustBody(BaseModel):
 
 
 class CreateIdentityRequest(BaseModel):
-    """Register a workload by its IAM role or its OIDC subject, exactly one of the two."""
+    """Register a workload by its IAM role or its OIDC subject, exactly one of the two.
+
+    Attributes:
+        name: A label to recognise the workload by.
+        scopes: What its tokens may do. Your key must hold these scopes too.
+        aws: The IAM role to trust.
+        oidc: The OIDC subject to trust.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -186,7 +205,17 @@ class CreateIdentityRequest(BaseModel):
 
 
 class IdentityResponse(BaseModel):
-    """A workload identity."""
+    """A workload identity.
+
+    Attributes:
+        identity_id: The identity's id, which the workload sends to get a token.
+        name: The identity's label.
+        scopes: What its tokens may do.
+        aws: The IAM role it trusts.
+        oidc: The OIDC subject it trusts.
+        created_at: When it was created.
+        created_by: The id of the API key that created it.
+    """
 
     identity_id: str
     name: str
@@ -198,13 +227,21 @@ class IdentityResponse(BaseModel):
 
 
 class IdentitiesResponse(BaseModel):
-    """Every live identity of the tenant, oldest first."""
+    """Every live identity of the tenant, oldest first.
+
+    Attributes:
+        items: The identities.
+    """
 
     items: list[IdentityResponse]
 
 
 class AwsProofBody(BaseModel):
-    """The headers of a signed STS `GetCallerIdentity` request, which the server replays."""
+    """The headers of a signed STS `GetCallerIdentity` request, which the server replays.
+
+    Attributes:
+        headers: The signed request's headers.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -212,7 +249,13 @@ class AwsProofBody(BaseModel):
 
 
 class TokenRequest(BaseModel):
-    """The identity being claimed and one proof of it."""
+    """The identity being claimed and one proof of it.
+
+    Attributes:
+        identity_id: The identity to get a token for.
+        aws_sigv4: Proof for an identity that trusts an IAM role.
+        oidc_jwt: Proof for an identity that trusts an OIDC subject: the issuer's token.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -237,7 +280,14 @@ class TokenRequest(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """A bearer token for the event routes."""
+    """A bearer token for the event routes.
+
+    Attributes:
+        access_token: The token. Send it as a bearer token, like an API key.
+        token_type: Always `Bearer`.
+        expires_in: How many seconds the token works for.
+        scopes: What the token may do.
+    """
 
     access_token: str
     token_type: Literal["Bearer"] = "Bearer"  # noqa: S105

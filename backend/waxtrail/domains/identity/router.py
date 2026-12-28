@@ -30,7 +30,15 @@ router = APIRouter(prefix="/v1", tags=["identity"])
 
 
 class MeResponse(BaseModel):
-    """The calling key, without its secret or hash, and a page of the organizations it can read."""
+    """The calling key, without its secret or hash, and a page of the organizations it can read.
+
+    Attributes:
+        key_id: The key's id.
+        name: The key's label.
+        scopes: What the key may do.
+        organizations: The organizations it can read. Empty without `events:read`.
+        next_cursor: Send this as `cursor` to read more organizations. Null on the last page.
+    """
 
     key_id: str
     name: str
