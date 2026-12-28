@@ -1,4 +1,4 @@
-"""`GET /v1/me`: tell an API key who it is, what it may do and which organizations it can read."""
+"""`GET /v1/me`: tell a caller who it is, what it may do and which organizations it can read."""
 
 from __future__ import annotations
 
@@ -30,12 +30,12 @@ router = APIRouter(prefix="/v1", tags=["identity"])
 
 
 class MeResponse(BaseModel):
-    """The calling key, without its secret or hash, and a page of the organizations it can read.
+    """The caller, without any secret, and a page of the organizations it can read.
 
     Attributes:
-        key_id: The key's id.
-        name: The key's label.
-        scopes: What the key may do.
+        key_id: The key's id, or `user:` and the person's id.
+        name: The key's label. Empty for a person.
+        scopes: What the caller may do.
         organizations: The organizations it can read. Empty without `events:read`.
         next_cursor: Send this as `cursor` to read more organizations. Null on the last page.
     """
@@ -71,10 +71,10 @@ async def read_me(
     cursor: Annotated[str | None, Query(min_length=1, max_length=1024)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
 ) -> MeResponse:
-    """Describe the calling key.
+    """Describe the calling key or signed-in person.
 
-    Any valid key may ask. The organizations are those its tenant has events for, and only a
-    key holding `events:read` is told them, because no other key can read them.
+    Any valid credential may ask. The organizations are those its tenant has events for, and only a
+    caller holding `events:read` is told them, because no other caller can read them.
 
     Args:
         principal: The caller; its tenant is the only one listed.
@@ -83,7 +83,7 @@ async def read_me(
         limit: The most organizations on the page.
 
     Returns:
-        The key's id, name, scopes and organizations, with `next_cursor` when more may follow.
+        The caller's id, name, scopes and organizations, with `next_cursor` when more may follow.
 
     Raises:
         HTTPException: 400 for a cursor this listing did not issue.

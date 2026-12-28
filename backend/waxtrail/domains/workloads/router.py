@@ -220,7 +220,7 @@ class IdentityResponse(BaseModel):
         aws: The IAM role it trusts.
         oidc: The OIDC subject it trusts.
         created_at: When it was created.
-        created_by: The id of the API key that created it.
+        created_by: The id of the API key that created it, or `user:` and the person's id.
     """
 
     identity_id: str
@@ -542,10 +542,8 @@ async def create_identity(
         HTTPException: 403 when the caller lacks a scope it tried to grant or its tenant was
             shredded.
     """
-    if not principal.scopes.issuperset(body.scopes):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail=forbidden("grant", "scopes your key does not hold")
-        )
+    if not principal.grantable.issuperset(body.scopes):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=forbidden("grant", "scopes you do not hold"))
     try:
         return _described(await run_in_threadpool(_create, body, principal, workloads, events))
     except OrgShredded:

@@ -1,17 +1,20 @@
 """Cross-tenant isolation over every route, through the shared `webbpulse.e2e.isolation` kit.
 
-Waxtrail's tenant is the bearer API key's, never a path parameter, so the kit's walk sends
+Waxtrail's tenant is the caller's, never a path parameter, so the kit's walk sends
 every route as tenant B with tenant A's resource ids and checks that B is refused or learns
 nothing of A. Both tenants record events under the same organization id and the same
 idempotency key, so an organization or idempotency lookup that dropped the tenant would hand
 one tenant the other's stream; each stream is also anchored in a checkpoint, so verification
 reads the checkpoint store too. Each tenant also anchors a stream of its own in a signed daily
-root, whose proof only that tenant may read. Sessions belong to people, so no API key, not even
-the owner's, ends one. Every route is probed, apart from the two public status routes.
+root, whose proof only that tenant may read. The walk runs twice: once with each tenant's admin
+API key and once with its owner's session, who may do the same except record events. Sessions
+belong to people, so no API key, not even the owner's, ends one.
+Every route is probed, apart from the two public status routes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from dataclasses import dataclass, field
@@ -33,6 +36,8 @@ from webbpulse.e2e.isolation import (
     fastapi_routes,
 )
 from webbpulse.identity.api_keys import API_KEYS_TABLE, DynamoApiKeyStore, mint
+from webbpulse.identity.sessions import SessionService
+from webbpulse.identity.storage import REFRESH_TOKENS_TABLE, DynamoRefreshTokenStore
 from webbpulse.tenancy.core import Org, new_org_id
 
 from waxtrail.checkpoint_job import Checkpointer
@@ -43,12 +48,14 @@ from waxtrail.domains.events.verify import ChainVerifier, S3Checkpoints
 from waxtrail.domains.events.verify_router import chain_verifier
 from waxtrail.domains.exports.router import export_dispatcher, export_store, s3_client
 from waxtrail.domains.exports.store import ExportStore
+from waxtrail.domains.identity.issuer import build_identity_settings
 from waxtrail.export_job import Exporter
 from waxtrail.root_job import RootJob
 from waxtrail.sealing import get_keyring
 from waxtrail.settings import get_settings
 from waxtrail.wiring import build_app
 
+from .sessions import directory, session_token
 from .test_checkpoint_job import BUCKET, s3
 from .test_exports import EXPORT_BUCKET, FixedClock, create_export_bucket
 from .test_root_job import kms, signer
@@ -129,7 +136,7 @@ class SeededTenant:
 
 @dataclass(frozen=True)
 class KeyRequester:
-    """Sends requests to the app as one tenant's API key.
+    """Sends requests to the app with one tenant's API key or session.
 
     Attributes:
         client: The test client over the app.
@@ -185,6 +192,53 @@ def key_store() -> DynamoApiKeyStore:
         The API key store.
     """
     return DynamoApiKeyStore(repository(get_settings(), API_KEYS_TABLE))
+
+
+def admin_requester(client: TestClient, tenant_id: str) -> KeyRequester:
+    """Mint an admin key in a tenant and send as it.
+
+    Args:
+        client: The test client over the app.
+        tenant_id: The tenant.
+
+    Returns:
+        The requester.
+    """
+    minted = mint(
+        user_id=f"service:{tenant_id}", tenant_id=tenant_id, scopes=ADMIN_SCOPES, kind="service", store=key_store()
+    )
+    return KeyRequester(client, f"Bearer {minted.plaintext}")
+
+
+def _owned_org(index: int) -> IsolationOrg:
+    """Create a tenant in the org directory with one person as its owner.
+
+    Args:
+        index: Tells the tenants apart.
+
+    Returns:
+        The tenant and its owner.
+    """
+    owner = f"person-{index}-{secrets.token_hex(4)}"
+    name = f"Waxtrail tenant {index} {secrets.token_hex(4)}"
+    org = asyncio.run(directory().create_org(slug=f"tenant-{secrets.token_hex(4)}", name=name, owner_user_id=owner))
+    return IsolationOrg(org=org, owner_user_id=owner, markers=(name,))
+
+
+def signed_in_owner(tenant: Tenant) -> SeededResource:
+    """Start a session for a tenant's owner, which only they may end.
+
+    Args:
+        tenant: The tenant.
+
+    Returns:
+        The session's id, which no other caller may learn.
+    """
+    settings = get_settings()
+    store = DynamoRefreshTokenStore(repository(settings, REFRESH_TOKENS_TABLE))
+    sessions = SessionService(build_identity_settings(settings), store)
+    family_id = sessions.start_family(tenant.owner_user_id).family_id
+    return SeededResource(path_params={"family_id": family_id})
 
 
 def event_for(tenant_id: str) -> dict[str, JsonValue]:
@@ -295,13 +349,33 @@ def isolation_app(waxtrail_app: FastAPI) -> FastAPI:
     return waxtrail_app
 
 
+@pytest.fixture(params=["api_key", "session"])
+def by_session(request: pytest.FixtureRequest) -> bool:
+    """Walk the routes once with API keys and once with people's sessions.
+
+    Args:
+        request: The parametrized request.
+
+    Returns:
+        True for the walk with sessions.
+    """
+    return request.param == "session"
+
+
 @pytest.fixture
-def isolation_orgs() -> tuple[IsolationOrg, ...]:
+def isolation_orgs(waxtrail_app: FastAPI, by_session: bool) -> tuple[IsolationOrg, ...]:  # noqa: FBT001
     """Two tenants, named as Waxtrail names them: by the tenant id their keys carry.
+
+    Args:
+        waxtrail_app: The app, whose tables exist once it is built.
+        by_session: Whether each tenant is called by its owner, who then needs a membership.
 
     Returns:
         The tenants, as the kit's orgs.
     """
+    _ = waxtrail_app
+    if by_session:
+        return tuple(_owned_org(index) for index in range(2))
     created: list[IsolationOrg] = []
     for index in range(2):
         org_id = new_org_id()
@@ -317,18 +391,22 @@ def isolation_orgs() -> tuple[IsolationOrg, ...]:
 
 
 @pytest.fixture
-def isolation_requester(isolation_client: TestClient) -> Callable[[IsolationOrg], Requester]:
-    """Present an admin key minted by hand in each tenant, as an operator bootstraps one.
+def isolation_requester(
+    isolation_client: TestClient,
+    by_session: bool,  # noqa: FBT001
+) -> Callable[[IsolationOrg], Requester]:
+    """Present the owner's session, or an admin key minted by hand as an operator bootstraps one.
 
     Args:
         isolation_client: The test client over the app.
+        by_session: Whether to present sessions.
 
     Returns:
         The factory of per-tenant requesters.
     """
 
     def requester(org: IsolationOrg) -> Requester:
-        """Mint the tenant's admin key and send as it.
+        """Sign the tenant's owner in, or mint its admin key.
 
         Args:
             org: The tenant.
@@ -336,10 +414,9 @@ def isolation_requester(isolation_client: TestClient) -> Callable[[IsolationOrg]
         Returns:
             The requester.
         """
-        minted = mint(
-            user_id=org.owner_user_id, tenant_id=org.org.org_id, scopes=ADMIN_SCOPES, kind="service", store=key_store()
-        )
-        return KeyRequester(isolation_client, f"Bearer {minted.plaintext}")
+        if by_session:
+            return KeyRequester(isolation_client, f"Bearer {session_token(org.owner_user_id)}")
+        return admin_requester(isolation_client, org.org.org_id)
 
     return requester
 
@@ -355,13 +432,16 @@ def seed_log() -> SeedLog:
 
 
 @pytest.fixture
-def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> IsolationSeed:
+def isolation_seed(
+    seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner, isolation_client: TestClient
+) -> IsolationSeed:
     """Record events in a shared and an own organization, anchor them in a daily root and mint a target key.
 
     Args:
         seed_log: Where each tenant's resources are kept for the owner controls.
         s3: The S3 client over the checkpoint bucket.
         signer: The daily root signer.
+        isolation_client: The test client over the app, which records events with a key.
 
     Returns:
         The seeding hook.
@@ -379,7 +459,8 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
         event = event_for(tenant.org.org_id)
         proved_organization_id = f"own-{secrets.token_hex(8)}"
         proved = {**event_for(tenant.org.org_id), "organization_id": proved_organization_id}
-        ingested = tenant.requester.request("POST", "/v1/events", json={"events": [event, proved]})
+        recorder = admin_requester(isolation_client, tenant.org.org_id)
+        ingested = recorder.request("POST", "/v1/events", json={"events": [event, proved]})
         assert ingested.status_code == 200, ingested.text
         result = _first_result(ingested.text)
         assert result["status"] == "created", result
@@ -431,11 +512,15 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
 
 
 @pytest.fixture
-def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
+def isolation_overrides(
+    seed_log: SeedLog,
+    by_session: bool,  # noqa: FBT001
+) -> tuple[IsolationCase, ...]:
     """Send the routes that require one an organization, an event sequence or a root day.
 
     Args:
         seed_log: Each tenant's seeded resources, which name its root day.
+        by_session: Whether the callers are people, who may not record events.
 
     Returns:
         The cases for the event list, single event, facets, verify and proof routes.
@@ -454,6 +539,7 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
         owner = next(made for made in seed_log.by_tenant.values() if made.proved_organization_id == organization_id)
         return {"date": owner.root_day.isoformat()}
 
+    refused = frozenset({403})
     return (
         IsolationCase(method="GET", path=PROOF_PATH, query=root_day, owner_statuses=frozenset({200})),
         IsolationCase(
@@ -471,9 +557,14 @@ def isolation_overrides(seed_log: SeedLog) -> tuple[IsolationCase, ...]:
         IsolationCase(
             method="DELETE",
             path="/v1/identity/sessions/{family_id}",
-            seed=lambda _: SeededResource(path_params={"family_id": "any-session"}),
-            denied=frozenset({401}),
-            owner_statuses=frozenset({401}),
+            seed=signed_in_owner,
+            denied=frozenset({404}) if by_session else frozenset({401}),
+            owner_statuses=frozenset({200}) if by_session else frozenset({401}),
+        ),
+        *(
+            (IsolationCase(method="POST", path="/v1/events", denied=refused, owner_statuses=refused),)
+            if by_session
+            else ()
         ),
     )
 

@@ -57,6 +57,18 @@ locals {
         Resource = [module.dynamodb.table_arns["rate-limits"]]
       },
       {
+        Sid      = "OrgDirectoryRead"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Resource = [module.dynamodb.table_arns["org-directory"]]
+      },
+      {
+        Sid      = "OrgMembersRead"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = [module.dynamodb.table_arns["org-members"]]
+      },
+      {
         Sid      = "CheckpointsList"
         Effect   = "Allow"
         Action   = ["s3:ListBucket"]

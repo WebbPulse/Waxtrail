@@ -9,15 +9,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import pytest
 from webbpulse.e2e.isolation import fastapi_routes
 from webbpulse.identity.users import USERS_TABLE_SPEC
 
-from waxtrail.db import MAIN_TABLE
+from waxtrail.db import DIRECTORY_TABLE_SPEC, MAIN_TABLE, MEMBERS_TABLE_SPEC
 from waxtrail.domains.events.store import DIRTY_PREFIX, StreamHead, dirty_item, stream_pk
 from waxtrail.wiring import build_app
+
+if TYPE_CHECKING:
+    from webbpulse.dynamodb import TableSpec
 
 INFRA: Final = Path(__file__).resolve().parents[2] / "infra"
 
@@ -204,6 +207,17 @@ def test_the_table_keys_and_ttl_match_the_spec(main_table: str) -> None:
     assert _field(head, "hash_key") == MAIN_TABLE.partition_key.name
     assert _field(head, "range_key") == (None if sort_key is None else sort_key.name)
     assert _field(head, "ttl_attribute") == MAIN_TABLE.ttl_attribute
+
+
+@pytest.mark.parametrize("spec", [DIRECTORY_TABLE_SPEC, MEMBERS_TABLE_SPEC], ids=lambda spec: spec.logical_name)
+def test_the_membership_tables_match_their_specs(spec: TableSpec) -> None:
+    """The tables a session's tenant and role are read from have the shared package's keys."""
+    block = _block(DYNAMODB_TF.read_text(), spec.logical_name, "{", "}")
+
+    assert spec.sort_key is not None
+    assert _field(block, "hash_key") == spec.partition_key.name
+    assert _field(block, "range_key") == spec.sort_key.name
+    assert _field(block, "ttl_attribute") == spec.ttl_attribute
 
 
 def test_the_users_table_matches_the_issuers_spec() -> None:
