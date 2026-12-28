@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from typing import Final
 
@@ -22,7 +23,8 @@ def tenant_slug(user_id: str) -> str:
     """Name the one tenant a person's registration may open.
 
     A slug can be claimed only once, so confirming an address twice at the same moment, or
-    again after a failure, never opens a second tenant.
+    again after a failure, never opens a second tenant. A slug outlives the person's account,
+    so it holds a digest of their id and not the id itself.
 
     Args:
         user_id: The person, whose id is a UUID.
@@ -30,7 +32,7 @@ def tenant_slug(user_id: str) -> str:
     Returns:
         The slug.
     """
-    return f"t-{user_id.lower()}"
+    return f"t-{hashlib.sha256(user_id.encode()).hexdigest()[:32]}"
 
 
 class WaxtrailIdentityHooks(DynamoUsersHooks[User]):

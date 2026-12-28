@@ -17,7 +17,7 @@ module "identity_purge_lambda" {
   version = "2.83.0"
 
   function_name = local.identity_purge_function_name
-  description   = "Deletes a deleted user's password, sessions and other sign-in rows."
+  description   = "Removes a deleted user from every tenant and deletes their sign-in rows."
 
   runtime       = "python3.13"
   handler       = "waxtrail.identity_purge_job.handler"
@@ -42,11 +42,37 @@ module "identity_purge_lambda" {
   enable_xray           = true
 }
 
+resource "aws_iam_role_policy" "identity_purge_memberships" {
+  count = local.identity_count
+
+  name = "memberships"
+  role = module.identity_purge_lambda[0].role_name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "ForgetTenantsOfUser"
+        Effect    = "Allow"
+        Action    = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource  = [module.dynamodb.table_arns["org-directory"]]
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["USER#*"] } }
+      },
+      {
+        Sid       = "RemoveMember"
+        Effect    = "Allow"
+        Action    = ["dynamodb:DeleteItem"]
+        Resource  = [module.dynamodb.table_arns["org-members"]]
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["*#MEMBER"] } }
+      },
+    ]
+  })
+}
+
 resource "aws_cloudwatch_metric_alarm" "identity_purge_failures" {
   count = local.identity_count
 
   alarm_name          = "${local.identity_purge_function_name}-failures"
-  alarm_description   = "A deleted user's sign-in rows could not all be removed. The stream retries 10 times and then gives up, which leaves the rows in place. The function's log names the user id; invoke the function again with that user's record once the cause is fixed."
+  alarm_description   = "A deleted user's tenant memberships and sign-in rows could not all be removed. The stream retries 10 times and then gives up, which leaves the rows in place. The function's log names the user id; invoke the function again with that user's record once the cause is fixed."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = local.identity_purge_function_name }
