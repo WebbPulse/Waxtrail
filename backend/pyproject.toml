@@ -38,6 +38,8 @@ dev = [
 [tool.uv]
 package = false
 required-version = ">=0.13"
+exclude-newer = "7 days"
+exclude-newer-package = { webbpulse = false }
 
 [[tool.uv.index]]
 name = "codeartifact"
