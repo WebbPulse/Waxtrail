@@ -6,7 +6,8 @@ sparse `dirty` index of stream heads awaiting a checkpoint, and four query index
 organization's events by time: all of them, by actor, by action and by target. `tenant-keys` holds each tenant's
 wrapped key-encryption key; Terraform keeps it apart so it can carry its own recovery
 window and IAM. `api-keys` is the shared `webbpulse.identity.api_keys` table and `rate-limits` the shared
-`webbpulse.ratelimit` counter table.
+`webbpulse.ratelimit` counter table. `org-directory` and `org-members` are the shared
+`webbpulse.tenancy` tables of which people belong to which tenant, and with what role.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from typing import TYPE_CHECKING, Final
 from webbpulse.dynamodb import IndexSpec, KeyAttribute, Repository, TableSpec
 from webbpulse.identity.api_keys import API_KEY_TABLE
 from webbpulse.ratelimit import RATE_LIMIT_TABLE
-from webbpulse.tenancy.store import kek_store_table_spec
+from webbpulse.tenancy.store import directory_table_spec, kek_store_table_spec, org_scoped_table_spec
 
 if TYPE_CHECKING:
     from waxtrail.settings import Settings
@@ -137,7 +138,26 @@ RATE_LIMIT_TABLE_SPEC: Final = TableSpec(
 KEYS_TABLE: Final = kek_store_table_spec("tenant-keys")
 """The shared `DynamoKekStore` table: each tenant's wrapped KEK as `<tenant_id>#KEK` / `0001`."""
 
-TABLES: Final = (MAIN_TABLE, API_KEY_TABLE, RATE_LIMIT_TABLE_SPEC, KEYS_TABLE)
+DIRECTORY_TABLE: Final = "org-directory"
+"""The logical name of the table that lists each person's tenants."""
+
+DIRECTORY_TABLE_SPEC: Final = directory_table_spec(DIRECTORY_TABLE)
+"""The shared `DynamoOrgDirectory` table: tenants, their status and each person's memberships."""
+
+MEMBERS_TABLE: Final = "org-members"
+"""The logical name of the table that holds each tenant's members."""
+
+MEMBERS_TABLE_SPEC: Final = org_scoped_table_spec(MEMBERS_TABLE)
+"""Each member's role, `<tenant_id>#MEMBER` / `<user_id>`: what a session is allowed is read here."""
+
+TABLES: Final = (
+    MAIN_TABLE,
+    API_KEY_TABLE,
+    RATE_LIMIT_TABLE_SPEC,
+    KEYS_TABLE,
+    DIRECTORY_TABLE_SPEC,
+    MEMBERS_TABLE_SPEC,
+)
 """Every table the API function reads or writes."""
 
 

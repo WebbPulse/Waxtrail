@@ -158,6 +158,23 @@ module "dynamodb" {
       hash_key      = "pk"
       ttl_attribute = "expires_at"
     }
+    org-directory = {
+      attributes = [
+        { name = "pk", type = "S" },
+        { name = "sk", type = "S" },
+      ]
+      hash_key      = "pk"
+      range_key     = "sk"
+      ttl_attribute = "expires_at"
+    }
+    org-members = {
+      attributes = [
+        { name = "pk", type = "S" },
+        { name = "sk", type = "S" },
+      ]
+      hash_key  = "pk"
+      range_key = "sk"
+    }
   }
 
   point_in_time_recovery = var.environment == "production"

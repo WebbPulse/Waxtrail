@@ -86,7 +86,8 @@ def call(client: TestClient, method: str, path: str, headers: dict[str, str]) ->
 
 def test_the_committed_reference_is_current() -> None:
     """The file the console serves is what the app's code generates."""
-    assert TARGET.read_text(encoding="utf-8") == render(), "run `uv run python -m scripts.api_reference`"
+    command = "ENVIRONMENT=local uv run python -m scripts.api_reference"
+    assert TARGET.read_text(encoding="utf-8") == render(), f"run `{command}`"
 
 
 def test_internal_routes_and_notes_stay_out() -> None:

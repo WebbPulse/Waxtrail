@@ -82,14 +82,18 @@ override_module {
   override_during = plan
   outputs = {
     table_arns = {
-      main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
-      api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
-      rate-limits = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+      main          = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
+      api-keys      = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"
+      rate-limits   = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-rate-limits"
+      org-directory = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-directory"
+      org-members   = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-members"
     }
     table_names = {
-      main        = "waxtrail-staging-main"
-      api-keys    = "waxtrail-staging-api-keys"
-      rate-limits = "waxtrail-staging-rate-limits"
+      main          = "waxtrail-staging-main"
+      api-keys      = "waxtrail-staging-api-keys"
+      rate-limits   = "waxtrail-staging-rate-limits"
+      org-directory = "waxtrail-staging-org-directory"
+      org-members   = "waxtrail-staging-org-members"
     }
   }
 }
@@ -181,5 +185,33 @@ run "api_role_only_reads_checkpoints_and_daily_roots" {
       if contains(flatten([statement.Action]), "s3:ListBucket") && !alltrue([for resource in flatten([statement.Resource]) : startswith(resource, "arn:aws:s3:::waxtrail-staging-exports-123456789012")])
     ])
     error_message = "The API role may list only the checkpoints/ prefix, apart from exports."
+  }
+}
+
+run "api_role_only_reads_who_belongs_to_a_tenant" {
+  command = plan
+
+  assert {
+    condition = {
+      for statement in jsondecode(local.api_runtime_policy).Statement : statement.Sid => statement
+      if anytrue([
+        for resource in flatten([statement.Resource]) :
+        resource == "*" || can(regex("^arn:aws:dynamodb:.*table/(waxtrail-staging-org-|[^/]*[*])", resource))
+      ])
+      } == {
+      OrgDirectoryRead = {
+        Sid      = "OrgDirectoryRead"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Query"]
+        Resource = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-directory"]
+      }
+      OrgMembersRead = {
+        Sid      = "OrgMembersRead"
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = ["arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-org-members"]
+      }
+    }
+    error_message = "The API role may only read the org tables: writing one would let it make anyone a tenant's owner."
   }
 }
