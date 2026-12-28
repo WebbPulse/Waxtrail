@@ -67,6 +67,12 @@ REFUSED: Final = "The proof is not valid for this identity."
 The log says whether the proof was bad or the identity unknown, removed or trusting someone else.
 """
 
+CLOUDFRONT_HEADER: Final = "x-amz-cf-id"
+"""The header CloudFront puts on every request it sends to an origin, which a viewer cannot remove."""
+
+NOT_DIRECT: Final = "Tokens are not issued here. Send this request to the API's own address."
+"""The 403 detail of an exchange sent through the console's address."""
+
 NO_SUCH_IDENTITY: Final = "There is no such workload identity."
 """The 404 detail, the same for another tenant's identity as for none."""
 
@@ -309,6 +315,23 @@ def token_limiter() -> RateLimiter:
     )
 
 
+def direct_caller(request: Request) -> None:
+    """Refuse an exchange that came through CloudFront, whose address many callers share.
+
+    Exchanges are limited per calling address. Through the console's distribution that address
+    is an edge's, so one caller could use up the limit of every other caller on it. Nothing
+    needs that route: the console never exchanges tokens.
+
+    Args:
+        request: The request.
+
+    Raises:
+        HTTPException: 403 when CloudFront forwarded the request.
+    """
+    if CLOUDFRONT_HEADER in request.headers:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_DIRECT)
+
+
 def limited_caller(request: Request, limiter: Annotated[RateLimiter, Depends(token_limiter)]) -> None:
     """Count an exchange against the calling address, before anything is looked up or fetched.
 
@@ -374,11 +397,12 @@ def _exchange(
 
 @router.post(
     "/auth/token",
-    dependencies=[Depends(limited_caller)],
+    dependencies=[Depends(direct_caller), Depends(limited_caller)],
     responses={
         status.HTTP_401_UNAUTHORIZED: {
             "description": "The proof is bad, or no such identity trusts the caller. Which one is not said."
         },
+        status.HTTP_403_FORBIDDEN: {"description": "The request did not come straight to the API."},
         status.HTTP_429_TOO_MANY_REQUESTS: {"description": "Too many exchanges from this address."},
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "The proof could not be checked. Retry it."},
     },

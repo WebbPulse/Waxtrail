@@ -92,7 +92,8 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `POST`/`GET /v1/workload-identities` and
   `DELETE /v1/workload-identities/{identity_id}` (Bearer API key with
   `org:manage`: AWS roles and OIDC subjects the tenant trusts) and
-  `POST /v1/auth/token` (public, rate limited per address: trades a signed STS
+  `POST /v1/auth/token` (public, rate limited per address, and refused through
+  the console's CloudFront, whose address callers share: trades a signed STS
   request or an OIDC token for a 15-minute `wxt_` bearer token with the
   identity's scopes; AWS proofs must be signed for `WORKLOAD_AUDIENCE`; every refusal
   is the same 401, whether the proof is bad or the identity unknown). API Gateway uses explicit route keys

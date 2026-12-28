@@ -2206,6 +2206,16 @@
               }
             }
           },
+          "403": {
+            "description": "The request came through the console's address. Send it to the API's own address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The request is not valid. `details` names each field that is wrong.",
             "content": {
