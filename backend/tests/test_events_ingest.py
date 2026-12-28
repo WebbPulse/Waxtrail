@@ -336,6 +336,15 @@ def test_key_without_write_scope_is_forbidden(client: TestClient) -> None:
     assert post(client, bearer(TENANT_A, ("events:read",)), [make_event()]).status_code == 403
 
 
+@pytest.mark.usefixtures("table", "unreachable_rate_limits")
+def test_events_are_recorded_when_the_rate_limit_cannot_be_counted(client: TestClient, headers: dict[str, str]) -> None:
+    """An event refused here might never be sent again, so an outage of the counter does not lose it."""
+    response = post(client, headers, [make_event()])
+
+    assert response.status_code == 200
+    assert response.json()["results"][0]["status"] == "created"
+
+
 def test_tenant_over_its_rate_limit_is_refused(
     client: TestClient, headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

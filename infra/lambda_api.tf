@@ -180,6 +180,32 @@ resource "terraform_data" "event_table_append_only" {
   }
 }
 
+locals {
+  rate_limit_failure_metrics = {
+    ingest         = "RateLimitFailedOpen"
+    export         = "RateLimitFailedClosed"
+    verify-run     = "RateLimitFailedClosed"
+    workload-token = "RateLimitFailedClosed"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "rate_limit_failures" {
+  for_each = local.rate_limit_failure_metrics
+
+  alarm_name          = "${module.api_lambda.function_name}-${each.key}-rate-limit-failures"
+  alarm_description   = each.value == "RateLimitFailedOpen" ? "The ${each.key} rate limit could not be counted, so requests were accepted without a limit. Check the rate-limits table and the API role's access to it." : "The ${each.key} rate limit could not be counted, so requests were refused with 429. Check the rate-limits table and the API role's access to it."
+  namespace           = "WebbPulse/RateLimit"
+  metric_name         = each.value
+  dimensions          = { LimitClass = each.key, Operation = "check" }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [module.alarms.sns_topic_arn]
+}
+
 resource "aws_cloudwatch_metric_alarm" "unrecorded_key_revocations" {
   alarm_name          = "${module.api_lambda.function_name}-unrecorded-key-revocations"
   alarm_description   = "An API key was revoked without its audit event, because the tenant's encryption key cannot seal one. The API function's error log starting \"Revoking key\" names the tenant, the key id and the reason."

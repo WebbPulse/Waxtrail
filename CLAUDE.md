@@ -63,7 +63,7 @@ Regenerate `.terraform.lock.hcl` after a provider change with
   `events`, `identity`, `exports`, `workloads` and `api_keys`
 - **Routes**: `GET /`, `GET /health` (describes the main table, 503 on
   failure), `POST /v1/events` (batch ingest: Bearer API key with
-  `events:write`, per-tenant rate limit, up to 100 events and 1 MiB; the
+  `events:write`, per-tenant rate limit that accepts when its table cannot be reached, up to 100 events and 1 MiB; the
   organization `waxtrail` and actions starting `waxtrail.` are refused, since only
   the service records those),
   `GET /v1/events` (Bearer API key with `events:read`, one organization,
