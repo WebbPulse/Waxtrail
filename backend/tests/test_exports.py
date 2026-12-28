@@ -397,6 +397,13 @@ def test_starting_exports_is_rate_limited_per_tenant(client: TestClient, monkeyp
     assert start(client, TENANT_B).status_code == 202
 
 
+def test_a_caller_without_a_key_is_refused_before_the_configuration_is_read(app_client: TestClient) -> None:
+    """Where exports are not configured, a caller with no key still learns only that it needs one."""
+    body = {"organization_id": "org", "format": "csv"}
+
+    assert app_client.post("/v1/exports", json=body).status_code == 401
+
+
 def test_unconfigured_exports_answer_503(app_client: TestClient) -> None:
     """Without a bucket and worker the routes are unavailable."""
     response = start(app_client)
