@@ -201,3 +201,22 @@ def test_an_unrecorded_revocation_changes_nothing_and_can_be_retried(
 
     assert revoke(client, operator, leaked["key_id"]) == 204
     assert not works(client, child["secret"])
+
+
+def test_the_key_list_names_the_key_that_created_or_rotated_each_key(client: TestClient, operator: str) -> None:
+    """A key names what minted or rotated it, and the tenant's first key names the operator."""
+    admin = create(client, operator)
+    worker = create(client, admin["secret"], ["events:write"])
+    rotated = client.post(f"/v1/api-keys/{worker['key_id']}/rotate", headers=bearer(operator)).json()
+
+    listed = {
+        key["key_id"]: key["created_by"] for key in client.get("/v1/api-keys", headers=bearer(operator)).json()["items"]
+    }
+
+    operator_id = admin["created_by"]
+    assert listed == {
+        operator_id: f"svc-{TENANT}",
+        admin["key_id"]: operator_id,
+        worker["key_id"]: admin["key_id"],
+        rotated["key_id"]: operator_id,
+    }

@@ -963,6 +963,7 @@ kbd {
   color: var(--wp-color-muted-foreground);
   font-size: 0.8125rem;
   gap: 0.125rem 1rem;
+  overflow-wrap: anywhere;
 }
 
 .wt-key-facts code,

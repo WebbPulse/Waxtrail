@@ -30,6 +30,35 @@ export function keyLabel(key: ApiKey): string {
   return key.name === '' ? key.prefix : key.name;
 }
 
+/** What marks a key's creator as a person instead of another key. */
+const PERSON_PREFIX = 'user:';
+
+/** What marks a key that Waxtrail issued, such as a tenant's first one. */
+const ISSUED_PREFIX = 'svc-';
+
+/**
+ * Says who created a key. A rotated key was created by whoever rotated it.
+ *
+ * @param key - The key.
+ * @param keys - The tenant's keys, among which a creating key is found by its id.
+ * @param readerId - The id the API knows the reader by.
+ * @returns The words that follow "Created", such as `by you`.
+ */
+export function describeCreator(key: ApiKey, keys: readonly ApiKey[], readerId: string): string {
+  const creator = key.created_by ?? '';
+  if (creator === '') {
+    return 'by an unrecorded creator';
+  }
+  if (creator.startsWith(PERSON_PREFIX)) {
+    return creator === readerId ? 'by you' : `by person ${creator.slice(PERSON_PREFIX.length)}`;
+  }
+  if (creator.startsWith(ISSUED_PREFIX)) {
+    return 'by Waxtrail';
+  }
+  const minter = keys.find((candidate) => candidate.key_id === creator);
+  return `by key ${minter === undefined ? creator : keyLabel(minter)}`;
+}
+
 /** Whether a key still works. */
 export type KeyStatus = 'active' | 'expired' | 'revoked';
 

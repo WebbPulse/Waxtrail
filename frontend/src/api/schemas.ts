@@ -175,6 +175,7 @@ export const ApiKeySchema = z.object({
   name: z.string(),
   prefix: z.string(),
   scopes: z.array(z.string()),
+  created_by: z.string().nullish(),
   created_at: z.string(),
   expires_at: z.string().nullable(),
   last_used_at: z.string(),

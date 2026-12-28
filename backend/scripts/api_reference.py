@@ -365,6 +365,8 @@ KEY_FIELDS: Final[Mapping[str, str]] = {
     "key_format": "The key's format.",
     "scopes": "What the key may do.",
     "owner_id": "Who in your account the key belongs to.",
+    "created_by": "Who created it, or made it by rotating another key: the `key_id` of an API key, `user:` and a "
+    "person's id, or `svc-` and your account's id for a key Waxtrail issued. Null when it was not recorded.",
     "kind": "The kind of key. Always `service`.",
     "created_at": "When it was created.",
     "expires_at": "When it stops working. Null when it never expires.",

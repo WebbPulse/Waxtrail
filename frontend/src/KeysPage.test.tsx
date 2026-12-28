@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
 import type { ApiKey } from './api/schemas';
+import { describeCreator } from './components/keys';
 import { createSampleFetch, SAMPLE_KEY_PREFIX, SAMPLE_KEYS } from './fixtures/sample-api';
 
 /** The key the console is signed in with, which starts as the sample one does. */
@@ -125,6 +126,27 @@ describe('the key list', () => {
   it('offers no changes on a key that has stopped working', async () => {
     openKeys();
     expect(within(await rowOf('Old ingest')).queryByRole('button')).toBeNull();
+  });
+
+  it('says who created each key', async () => {
+    openKeys();
+    expect((await rowOf('Production ingest')).textContent).toContain('by key Console admin');
+    expect((await rowOf('Console admin')).textContent).toContain(
+      'by person 01MAVSAMPLEPERSON000000001',
+    );
+    expect((await rowOf('Old ingest')).textContent).toContain('by an unrecorded creator');
+  });
+
+  it.each([
+    ['user:me', 'by you'],
+    ['user:someone', 'by person someone'],
+    ['svc-01MAVSAMPLETENANT', 'by Waxtrail'],
+    ['key_deleted', 'by key key_deleted'],
+    ['', 'by an unrecorded creator'],
+    [undefined, 'by an unrecorded creator'],
+  ])('reads the creator %s as "%s"', (created_by, words) => {
+    const [key] = SAMPLE_KEYS;
+    expect(describeCreator({ ...key!, created_by }, SAMPLE_KEYS, 'user:me')).toBe(words);
   });
 
   it('marks the key the reader is signed in with', async () => {
