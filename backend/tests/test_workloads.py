@@ -20,6 +20,7 @@ from webbpulse.identity.workload import (
     OidcWorkloadVerifier,
     sign_aws_identity,
 )
+from webbpulse.ratelimit import FAILED_CLOSED_RETRY_SECONDS
 
 from waxtrail.db import repository
 from waxtrail.domains.workloads import router as workload_router
@@ -637,6 +638,15 @@ def test_exchanges_are_rate_limited_per_address(client: TestClient, monkeypatch:
 
     assert [response.status_code for response in responses] == [401, 401, 429]
     assert int(responses[-1].headers["retry-after"]) >= 1
+
+
+@pytest.mark.usefixtures("table", "sts", "unreachable_rate_limits")
+def test_an_exchange_is_refused_when_the_rate_limit_cannot_be_counted(client: TestClient) -> None:
+    """Guessing stays limited while the counter is out of reach."""
+    refused = aws_exchange(client, "nonsense")
+
+    assert refused.status_code == 429
+    assert 0 < int(refused.headers["retry-after"]) <= FAILED_CLOSED_RETRY_SECONDS
 
 
 @pytest.mark.usefixtures("table", "sts")
