@@ -11,8 +11,11 @@ from pydantic import BaseModel
 from scripts.api_reference import INTERNAL, OPERATIONS, SCOPES, TARGET, UndescribedError, document, render
 from waxtrail.domains.events.router import MAX_BODY_BYTES
 from waxtrail.domains.events.schema import MAX_EVENT_BYTES
+from waxtrail.domains.webhooks.delivery import TIMEOUT_SECONDS
+from waxtrail.domains.webhooks.router import MAX_DESTINATIONS
 from waxtrail.domains.workloads.router import MAX_IDENTITIES
 from waxtrail.settings import Settings
+from waxtrail.webhook_delivery_job import MAX_ATTEMPTS, RETRY_DELAYS
 from waxtrail.wiring import build_app
 
 from .tenants import TENANT_A
@@ -30,7 +33,14 @@ __all__ = ["app_client", "exporting_client"]
 ULID: Final = "01M9F000000000000000000AAA"
 """A well-formed id that names nothing."""
 
-PATH: Final = {"seq": "1", "organization_id": "ws_1", "export_id": ULID, "key_id": "nothing", "identity_id": "nothing"}
+PATH: Final = {
+    "seq": "1",
+    "organization_id": "ws_1",
+    "export_id": ULID,
+    "key_id": "nothing",
+    "identity_id": "nothing",
+    "destination_id": "nothing",
+}
 """A value for every path parameter."""
 
 QUERY: Final = {"organization_id": "ws_1", "date": "2026-12-01"}
@@ -43,6 +53,7 @@ BODIES: Final[dict[str, dict[str, Any]]] = {
     "/v1/api-keys": {"scopes": ["org:manage"]},
     "/v1/api-keys/{key_id}/rotate": {},
     "/v1/workload-identities": {"name": "ci", "scopes": ["events:read"], "aws": {"role_arn": "nonsense"}},
+    "/v1/webhook-destinations": {"name": "SIEM", "url": "https://127.0.0.1/"},
     "/v1/auth/token": {"identity_id": "nothing", "oidc_jwt": "nothing"},
 }
 """A body for every route that takes one."""
@@ -210,5 +221,8 @@ def test_the_limits_in_the_text_are_the_ones_the_app_applies() -> None:
         assert sentence.format(fields[limit].default) in text
         assert fields[limit.replace("limit", "window_seconds")].default == window
     assert f"already has {MAX_IDENTITIES} identities" in text
+    assert f"already has {MAX_DESTINATIONS} webhook destinations" in text
+    assert f"within {TIMEOUT_SECONDS:.0f} seconds" in text
+    assert f"{MAX_ATTEMPTS} times over about {sum(RETRY_DELAYS) // 3600} hours" in text
     assert fields["export_url_seconds"].default == 15 * 60
     assert f"up to {MAX_BODY_BYTES // 1024**2} MiB and each event up to {MAX_EVENT_BYTES // 1024} KiB" in text

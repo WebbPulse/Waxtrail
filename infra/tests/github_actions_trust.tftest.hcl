@@ -87,6 +87,9 @@ override_module {
   target          = module.dynamodb
   override_during = plan
   outputs = {
+    stream_arns = {
+      main = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main/stream/2026-01-01T00:00:00.000"
+    }
     table_arns = {
       main        = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-main"
       api-keys    = "arn:aws:dynamodb:us-west-2:123456789012:table/waxtrail-staging-api-keys"

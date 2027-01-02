@@ -12,14 +12,12 @@ from typing import TYPE_CHECKING, Final
 
 from fastapi import HTTPException, status
 from webbpulse.messages import unauthenticated
-from webbpulse.metrics import emit
 from webbpulse.tenancy import OrgShredded
 
 from waxtrail.domains.workloads.audit import record_identity_event
 from waxtrail.domains.workloads.store import KeyClosedError
-from waxtrail.metrics import METRIC_NAMESPACE, UNRECORDED_METRIC
+from waxtrail.metrics import emit_unrecorded
 from waxtrail.sealing import UnreadableTenantKeyError
-from waxtrail.settings import get_settings
 
 if TYPE_CHECKING:
     from waxtrail.domains.events.store import EventStore, WriteResult
@@ -31,7 +29,7 @@ STREAM_BUSY_RETRY_SECONDS: Final = 1
 """The `Retry-After` sent when the tenant's audit stream was too contended to record a change."""
 
 
-def _require_recorded(result: WriteResult) -> None:
+def require_recorded(result: WriteResult) -> None:
     """Abort a change whose audit event was not stored.
 
     Args:
@@ -48,7 +46,7 @@ def _require_recorded(result: WriteResult) -> None:
         )
 
 
-def _closed() -> HTTPException:
+def key_closed() -> HTTPException:
     """Build the refusal of a key that is being revoked.
 
     Returns:
@@ -73,7 +71,7 @@ def require_open(workloads: WorkloadStore, tenant_id: str, key_id: str) -> None:
         HTTPException: 401 when the key's revocation has begun.
     """
     if workloads.is_closed(tenant_id, key_id):
-        raise _closed()
+        raise key_closed()
 
 
 def register(workloads: WorkloadStore, events: EventStore, identity: WorkloadIdentity) -> None:
@@ -93,14 +91,14 @@ def register(workloads: WorkloadStore, events: EventStore, identity: WorkloadIde
         OrgShredded: When the tenant's keys were destroyed, so nothing can be recorded.
     """
     require_open(workloads, identity.tenant_id, identity.created_by)
-    _require_recorded(
+    require_recorded(
         record_identity_event(events, identity, "created", actor_id=identity.created_by, occurred_at=datetime.now(UTC))
     )
     try:
         workloads.add(identity)
     except KeyClosedError as error:
         remove(workloads, events, identity, actor_id=identity.created_by)
-        raise _closed() from error
+        raise key_closed() from error
 
 
 def remove(workloads: WorkloadStore, events: EventStore, identity: WorkloadIdentity, *, actor_id: str) -> None:
@@ -118,7 +116,7 @@ def remove(workloads: WorkloadStore, events: EventStore, identity: WorkloadIdent
     """
     now = datetime.now(UTC)
     try:
-        _require_recorded(record_identity_event(events, identity, "removed", actor_id=actor_id, occurred_at=now))
+        require_recorded(record_identity_event(events, identity, "removed", actor_id=actor_id, occurred_at=now))
     except (OrgShredded, UnreadableTenantKeyError) as error:
         _LOG.exception(
             "Removing workload identity %s, asked by %s, without an audit event: %s",
@@ -126,14 +124,5 @@ def remove(workloads: WorkloadStore, events: EventStore, identity: WorkloadIdent
             actor_id,
             type(error).__name__,
         )
-        emit(
-            namespace=METRIC_NAMESPACE,
-            metrics={UNRECORDED_METRIC: 1},
-            dimensions={"Environment": get_settings().environment},
-            properties={
-                "tenant_id": identity.tenant_id,
-                "identity_id": identity.identity_id,
-                "reason": type(error).__name__,
-            },
-        )
+        emit_unrecorded(error, {"tenant_id": identity.tenant_id, "identity_id": identity.identity_id})
     workloads.remove(identity, now)

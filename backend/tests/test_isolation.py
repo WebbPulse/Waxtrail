@@ -102,6 +102,9 @@ IDENTITY_BODY: Final[dict[str, JsonValue]] = {
 }
 """A workload identity trusting the same role in every tenant."""
 
+DESTINATION_BODY: Final[dict[str, JsonValue]] = {"name": "isolation-webhook", "url": "https://93.184.215.14/events"}
+"""A webhook destination at the same public address in every tenant."""
+
 TENANT_PATH_PARAMS: Final = frozenset({*DEFAULT_ORG_PARAMS, "tenant_id"})
 """Path parameter names that would name a tenant, which no Waxtrail route takes."""
 
@@ -395,6 +398,9 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
         key = _json_object(minted.text)
         trusted = tenant.requester.request("POST", "/v1/workload-identities", json=IDENTITY_BODY)
         assert trusted.status_code == 201, trusted.text
+        destined = tenant.requester.request("POST", "/v1/webhook-destinations", json=DESTINATION_BODY)
+        assert destined.status_code == 201, destined.text
+        destination = _json_object(destined.text)
         exported = tenant.requester.request("POST", "/v1/exports", json=EXPORT_BODY)
         assert exported.status_code == 202, exported.text
         seeded = SeededTenant(
@@ -413,6 +419,8 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
                 "key_id": seeded.key_id,
                 "key_secret": seeded.key_secret,
                 "identity_id": str(_json_object(trusted.text)["identity_id"]),
+                "destination_id": str(destination["destination_id"]),
+                "signing_secret": str(destination["signing_secret"]),
                 "event_id": seeded.event_id,
                 "export_id": str(_json_object(exported.text)["export_id"]),
                 "event_hash": str(result["hash"]),
@@ -423,6 +431,7 @@ def isolation_seed(seed_log: SeedLog, s3: S3Client, signer: KmsRootSigner) -> Is
                 ("POST", "/v1/exports"): EXPORT_BODY,
                 ("POST", "/v1/verify-runs"): {**ORGANIZATION_QUERY},
                 ("POST", "/v1/workload-identities"): IDENTITY_BODY,
+                ("POST", "/v1/webhook-destinations"): DESTINATION_BODY,
                 ("POST", "/v1/api-keys"): {"name": "intruder", "scopes": ["events:read"]},
             },
         )

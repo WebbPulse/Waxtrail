@@ -124,7 +124,7 @@ jobs:
           if [ -n "$OBJECT_VERSION" ]; then
             VERSION_ARGS=(--s3-object-version "$OBJECT_VERSION")
           fi
-          for JOB in checkpoint daily-root export; do
+          for JOB in checkpoint daily-root export webhook-fanout webhook-delivery; do
             FUNCTION_NAME="waxtrail-${ENVIRONMENT}-${JOB}"
             GET_ERR=$(mktemp)
             if ! aws lambda get-function-configuration --function-name "$FUNCTION_NAME" > /dev/null 2> "$GET_ERR"; then
